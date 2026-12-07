@@ -87,3 +87,25 @@ test('magnit rejects a truncated locality catalogue', function () {
     expect(glob('storage/app/public/magnit/*.xml'))->toBe([]);
     Http::assertSentCount(1);
 });
+
+test('magnit collects locality catalogue across pages', function () {
+    Http::fake(function ($request) {
+        if (str_contains($request->url(), '/locality?')) {
+            $page = (int) $request['page'];
+            return Http::response([
+                'success' => true,
+                'meta' => ['total' => 2, 'current_page' => $page, 'has_more_pages' => $page === 1],
+                'results' => [['id' => $page, 'name' => 'Город', 'slug' => 'city-'.$page]],
+            ]);
+        }
+        if (str_contains($request->url(), '/vacancy?')) {
+            return Http::response(['success' => true, 'meta' => ['total' => 0, 'current_page' => 1, 'has_more_pages' => false], 'results' => []]);
+        }
+        return Http::response([]);
+    });
+    expect(fn () => $this->artisan('magnit:collect-vacancy-magnit'))
+        ->toThrow(RuntimeException::class, 'Магнит вернул ноль вакансий');
+    $pages = Http::recorded(fn ($request) => str_contains($request->url(), '/locality?'))
+        ->map(fn ($pair) => (int) $pair[0]['page'])->values()->all();
+    expect($pages)->toBe([1, 2]);
+});

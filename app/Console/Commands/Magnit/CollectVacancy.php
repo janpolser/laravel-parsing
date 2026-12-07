@@ -47,12 +47,45 @@ class CollectVacancy extends Command
 
         // Запрос локаций
         $this->info('Получение списка локаций...');
-        $locationResponse = $this->safeRequest('https://rabota.magnit.ru/api/v1/locality?page=1&per_page=20000');
-        $locationRows = $locationResponse['results'] ?? null;
-        $locationMeta = $locationResponse['meta'] ?? null;
-        if (($locationResponse['success'] ?? false) !== true || !is_array($locationRows) || $locationRows === []
-            || !is_array($locationMeta) || ($locationMeta['has_more_pages'] ?? null) !== false
-            || !isset($locationMeta['total']) || (int) $locationMeta['total'] !== count($locationRows)) {
+        $locationRows = [];
+        $locationIds = [];
+        $locationPage = 1;
+        $locationTotal = null;
+        do {
+            $locationResponse = $this->safeRequest("https://rabota.magnit.ru/api/v1/locality?page={$locationPage}&per_page=100");
+            $pageRows = $locationResponse['results'] ?? null;
+            $locationMeta = $locationResponse['meta'] ?? null;
+            if (($locationResponse['success'] ?? false) !== true || !is_array($pageRows) || $pageRows === []
+                || !is_array($locationMeta) || !is_bool($locationMeta['has_more_pages'] ?? null)
+                || !isset($locationMeta['total']) || !is_numeric($locationMeta['total'])
+                || (isset($locationMeta['current_page']) && (int) $locationMeta['current_page'] !== $locationPage)) {
+                $this->error('Не удалось получить полный список локаций');
+
+                return 1;
+            }
+            $locationTotal ??= (int) $locationMeta['total'];
+            if ($locationTotal !== (int) $locationMeta['total']) {
+                $this->error('Количество локаций изменилось во время сбора');
+
+                return 1;
+            }
+            foreach ($pageRows as $row) {
+                if (!is_array($row) || !isset($row['id'], $row['name'], $row['slug']) || isset($locationIds[(string) $row['id']])) {
+                    $this->error('Некорректная или повторная локация');
+
+                    return 1;
+                }
+                $locationIds[(string) $row['id']] = true;
+                $locationRows[] = $row;
+            }
+            if (count($locationRows) > $locationTotal || ($locationMeta['has_more_pages'] && count($locationRows) >= $locationTotal)) {
+                $this->error('Некорректная пагинация локаций');
+
+                return 1;
+            }
+            $locationPage++;
+        } while ($locationMeta['has_more_pages']);
+        if (count($locationRows) !== $locationTotal) {
             $this->error('Не удалось получить полный список локаций');
 
             return 1;
