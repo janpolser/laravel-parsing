@@ -37,3 +37,27 @@ test('a 403 on a detail stops the collection before the next request', function 
         File::deleteDirectory($testStorage);
     }
 });
+
+test('a 403 during a proxy probe stops all further requests', function () {
+    $originalStorage = storage_path();
+    $testStorage = sys_get_temp_dir().'/hirehi-probe-'.bin2hex(random_bytes(8));
+    app()->useStoragePath($testStorage);
+    File::ensureDirectoryExists(storage_path('app/private'));
+    File::put(storage_path('app/private/hirehi.pause_until'), (string) (time() - 10));
+    Http::preventStrayRequests();
+    Http::fake(['*' => Http::response([], 403)]);
+    try {
+        $this->artisan('hirehi:parse-vacancies', [
+            '--proxy' => ['http://127.0.0.1:31001', 'http://127.0.0.1:31002'],
+            '--request-delay-min-ms' => 2000,
+            '--request-delay-max-ms' => 2000,
+        ])->assertFailed();
+        Http::assertSentCount(1);
+        expect(File::exists(storage_path('app/private/hirehi.disabled')))->toBeTrue();
+        $this->artisan('hirehi:parse-vacancies')->assertFailed();
+        Http::assertSentCount(1);
+    } finally {
+        app()->useStoragePath($originalStorage);
+        File::deleteDirectory($testStorage);
+    }
+});

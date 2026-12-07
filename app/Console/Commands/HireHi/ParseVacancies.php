@@ -557,6 +557,7 @@ class ParseVacancies extends Command
         }
 
         foreach ($this->proxies as $proxy) {
+            $this->waitForRequestSlot();
             try {
                 $response = Http::timeout(20)
                     ->acceptJson()
@@ -570,6 +571,12 @@ class ParseVacancies extends Command
                     ->get($url, $query);
 
                 $this->warn('HireHi probe ' . ($this->maskProxy($proxy) ?? 'proxy') . ': HTTP ' . $response->status());
+                if ($response->status() === 403) {
+                    $this->disableAfter403();
+                    $this->error('HireHi вернул HTTP 403 при проверке. Дальнейшие запросы остановлены.');
+
+                    return;
+                }
             } catch (ConnectionException $exception) {
                 $this->warn('HireHi probe ' . ($this->maskProxy($proxy) ?? 'proxy') . ': network error');
             }
