@@ -31,6 +31,20 @@ return [
 
     'connections' => [
 
+        'avito' => [
+            'driver' => 'pgsql',
+            'host' => env('AVITO_DB_HOST', '127.0.0.1'),
+            'port' => env('AVITO_DB_PORT', '55432'),
+            'database' => env('AVITO_DB_DATABASE', 'avito'),
+            'username' => env('AVITO_DB_USERNAME', 'avito'),
+            'password' => env('AVITO_DB_PASSWORD'),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'search_path' => 'public',
+            'sslmode' => 'prefer',
+        ],
+
         'sqlite' => [
             'driver' => 'sqlite',
             'url' => env('DB_URL'),

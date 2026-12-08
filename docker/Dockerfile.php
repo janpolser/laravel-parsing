@@ -11,6 +11,7 @@ libpng-dev \
 libjpeg62-turbo-dev \
 libfreetype6-dev \
 libcurl4-openssl-dev \
+libpq-dev \
 libssl-dev \
 libonig-dev \
 gnupg \
@@ -31,6 +32,7 @@ pcntl \
 bcmath \
 sockets \
 curl
+RUN docker-php-ext-install pdo_pgsql
 
 RUN git config --global --add safe.directory /var/www
 

@@ -1,0 +1,20 @@
+services:
+  avito-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AVITO_DB_DATABASE:-avito}
+      POSTGRES_USER: ${AVITO_DB_USERNAME:-avito}
+      POSTGRES_PASSWORD: ${AVITO_DB_PASSWORD:?Не задан AVITO_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${AVITO_DB_PORT:-55432}:5432"
+    volumes:
+      - avito-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  avito-db-data:
