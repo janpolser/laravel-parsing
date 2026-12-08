@@ -2,10 +2,10 @@
 
 namespace App\Console\Commands\Avito;
 
+use App\Services\Avito\RequestGuard;
 use App\Services\Avito\VacancyStorage;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 
 class CollectSample extends Command
@@ -14,7 +14,7 @@ class CollectSample extends Command
 
     protected $description = 'Пробный сбор одной страницы вакансий Avito';
 
-    public function handle(VacancyStorage $storage): int
+    public function handle(VacancyStorage $storage, RequestGuard $guard): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT);
         if ($limit === false || $limit < 1 || $limit > 20) {
@@ -33,7 +33,7 @@ class CollectSample extends Command
         }
 
         try {
-            if (! Schema::connection('avito')->hasTable('vacancies')) {
+            if (! Schema::connection('avito')->hasTable('vacancies') || ! Schema::connection('avito')->hasTable('request_state')) {
                 $this->error('Сначала выполните avito:storage-init.');
 
                 return self::FAILURE;
@@ -45,10 +45,13 @@ class CollectSample extends Command
         }
 
         try {
-            $response = Http::acceptJson()->timeout(20)->connectTimeout(10)
-                ->withOptions(['allow_redirects' => false])->get($url);
+            $response = $guard->get($url);
         } catch (ConnectionException) {
             $this->error('Не удалось подключиться к API Avito.');
+
+            return self::FAILURE;
+        } catch (\RuntimeException $exception) {
+            $this->error($exception->getMessage());
 
             return self::FAILURE;
         }
