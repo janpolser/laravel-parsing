@@ -38,8 +38,8 @@ class RequestGuard
                 }
             }
 
-            $min = max(0, (int) config('avito.request_delay_min_ms', 3000));
-            $max = max($min, (int) config('avito.request_delay_max_ms', 6000));
+            $min = max(0, (int) config('avito.request_delay_min_ms', 6000));
+            $max = max($min, (int) config('avito.request_delay_max_ms', 12000));
             $delay = random_int($min, $max);
             $reserve = fn () => CarbonImmutable::now('UTC')->addMilliseconds($delay)->format('Y-m-d H:i:s.uP');
             $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
