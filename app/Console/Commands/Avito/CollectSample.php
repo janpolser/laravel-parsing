@@ -3,6 +3,7 @@
 namespace App\Console\Commands\Avito;
 
 use App\Services\Avito\RequestGuard;
+use App\Services\Avito\SearchUrl;
 use App\Services\Avito\VacancyStorage;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\ConnectionException;
@@ -10,7 +11,7 @@ use Illuminate\Support\Facades\Schema;
 
 class CollectSample extends Command
 {
-    protected $signature = 'avito:collect-sample {--limit=10 : Максимум вакансий, не более 20}';
+    protected $signature = 'avito:collect-sample {--limit=10 : Максимум вакансий, не более 20} {--page= : Номер страницы} {--location= : ID региона Avito}';
 
     protected $description = 'Пробный сбор одной страницы вакансий Avito';
 
@@ -23,11 +24,21 @@ class CollectSample extends Command
             return self::INVALID;
         }
 
-        $url = (string) config('avito.search_url');
-        $parts = parse_url($url);
-        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
-            || ($parts['host'] ?? '') !== 'app.avito.ru' || ($parts['path'] ?? '') !== '/api/11/items') {
-            $this->error('Настройте AVITO_APP_SEARCH_URL для API списка Avito.');
+        foreach (['page', 'location'] as $option) {
+            $value = $this->option($option);
+            if ($value !== null && filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+                $this->error('Номер страницы и ID региона должны быть положительными числами.');
+
+                return self::INVALID;
+            }
+        }
+        try {
+            $url = app(SearchUrl::class)->build(
+                $this->option('page') === null ? null : (int) $this->option('page'),
+                $this->option('location') === null ? null : (int) $this->option('location'),
+            );
+        } catch (\InvalidArgumentException $exception) {
+            $this->error($exception->getMessage());
 
             return self::FAILURE;
         }

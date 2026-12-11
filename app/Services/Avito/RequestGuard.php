@@ -11,7 +11,7 @@ class RequestGuard
 {
     public const LOCK_ID = 565005371;
 
-    public function get(string $url): Response
+    public function get(string $url, string $accept = 'application/json'): Response
     {
         $db = DB::connection('avito');
         $locked = $db->selectOne('SELECT pg_try_advisory_lock(?) AS locked', [self::LOCK_ID]);
@@ -45,7 +45,7 @@ class RequestGuard
             $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
 
             try {
-                $response = Http::acceptJson()->timeout(30)->connectTimeout(10)
+                $response = Http::accept($accept)->timeout(30)->connectTimeout(10)
                     ->withOptions(['allow_redirects' => false])->get($url);
             } finally {
                 $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);

@@ -1,4 +1,28 @@
 services:
+  avito-runner:
+    profiles: [runner]
+    build: ./docker/avito
+    init: true
+    shm_size: 256mb
+    working_dir: /var/www
+    command: ["sleep", "infinity"]
+    restart: unless-stopped
+    volumes:
+      - .:/var/www
+    environment:
+      AVITO_DB_HOST: avito-db
+      AVITO_DB_PORT: "5432"
+      AVITO_DB_DATABASE: ${AVITO_DB_DATABASE:-avito}
+      AVITO_DB_USERNAME: ${AVITO_DB_USERNAME:-avito}
+      AVITO_DB_PASSWORD: ${AVITO_DB_PASSWORD:?Не задан AVITO_DB_PASSWORD}
+      AVITO_APP_API_KEY: ${AVITO_APP_API_KEY:-}
+      AVITO_APP_SEARCH_URL: ${AVITO_APP_SEARCH_URL:-}
+      AVITO_APP_LOCATION_ID: ${AVITO_APP_LOCATION_ID:-648760}
+      AVITO_APP_PAGE: ${AVITO_APP_PAGE:-1}
+    depends_on:
+      avito-db:
+        condition: service_healthy
+
   avito-db:
     image: postgres:16-alpine
     restart: unless-stopped

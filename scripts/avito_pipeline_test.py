@@ -1,0 +1,110 @@
+"""Проверка цепочки на локальном стенде или исследование сохранённого HAR."""
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+
+def inspect_har(path):
+    entries = json.loads(path.read_text(encoding="utf-8-sig"))["log"]["entries"]
+    found = 0
+    for entry in entries:
+        url = urlsplit(entry["request"]["url"])
+        if (url.scheme, url.hostname, url.path) != ("https", "app.avito.ru", "/api/11/items"):
+            continue
+        params = parse_qs(url.query)
+        page = params.get("page", [""])[0]
+        status = int(entry["response"]["status"])
+        has_key = bool(params.get("key"))
+        print(f"Страница {page if page.isascii() and page.isdigit() else '?'}: "
+              f"HTTP {status}, параметр key {'есть' if has_key else 'отсутствует'}.")
+        found += 1
+    print(f"Запросов списка в HAR: {found}. HAR показывает только браузерную часть проверки.")
+    return 0 if found else 1
+
+
+def local_test(status):
+    from playwright.sync_api import sync_playwright
+
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b'<script>fetch("/fixture/page/1")</script>')
+                return
+            pages = {"/fixture/page/1": 1, "/fixture/page/2": 2, "/fixture/page/3": 3}
+            page = pages.get(self.path)
+            if page is None:
+                self.send_error(404)
+                return
+            calls.append(page)
+            # Метка тестового набора создана стендом и не является секретом.
+            if page > 1 and self.headers.get("X-Fixture-Set") != "sample":
+                code = 400
+            else:
+                code = status if page == 2 else 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"set": "sample", "items": [page]}).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        root = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch()
+                tab = browser.new_page()
+                with tab.expect_response(root + "/fixture/page/1", timeout=10000) as event:
+                    tab.goto(root)
+                first = event.value.json()
+                browser.close()
+
+            items = list(first["items"])
+            opener = build_opener(ProxyHandler({}))
+            opener.addheaders = [("X-Fixture-Set", first["set"])]
+            for page in (2, 3):
+                try:
+                    with opener.open(f"{root}/fixture/page/{page}", timeout=5) as response:
+                        items.extend(json.load(response)["items"])
+                except HTTPError as exc:
+                    if exc.code != status or exc.code not in (403, 429):
+                        raise
+                    print(f"HTTP {exc.code} на странице {page}, сбор остановлен.")
+                    break
+            expected_calls, expected_items = (([1, 2, 3], [1, 2, 3]) if status == 200
+                                              else ([1, 2], [1]))
+            if calls != expected_calls or items != expected_items:
+                raise ValueError("Последовательность запросов или данные отличаются от ожидаемых.")
+            print(f"Локальный стенд: страницы {calls}, получены ID {items}.")
+            return 0
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--har", type=Path, help="Проверить локальный HAR без сетевых запросов")
+    mode.add_argument("--status", type=int, choices=[200, 403, 429], default=200,
+                      help="Ответ второй страницы локального стенда")
+    args = parser.parse_args()
+    if args.har:
+        try:
+            result = inspect_har(args.har)
+        except (OSError, ValueError, TypeError, KeyError):
+            parser.exit(2, "Не удалось прочитать HAR. Нужен JSON с log.entries.\n")
+    else:
+        result = local_test(args.status)
+    raise SystemExit(result)
