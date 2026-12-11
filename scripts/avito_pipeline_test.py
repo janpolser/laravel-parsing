@@ -1,6 +1,7 @@
 """Проверка цепочки на локальном стенде или исследование сохранённого HAR."""
 import argparse
 import json
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -10,7 +11,11 @@ from urllib.request import ProxyHandler, build_opener
 
 
 def inspect_har(path):
-    entries = json.loads(path.read_text(encoding="utf-8-sig"))["log"]["entries"]
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    log = data.get("log") if isinstance(data, dict) else None
+    if not isinstance(log, dict) or not isinstance(log.get("entries"), list):
+        raise KeyError("log.entries")
+    entries = log["entries"]
     found = 0
     for entry in entries:
         url = urlsplit(entry["request"]["url"])
@@ -25,6 +30,70 @@ def inspect_har(path):
         found += 1
     print(f"Запросов списка в HAR: {found}. HAR показывает только браузерную часть проверки.")
     return 0 if found else 1
+
+
+def observe_page(tab):
+    from time import monotonic
+
+    list_status = []
+    denied = []
+
+    def observe(response):
+        url = urlsplit(response.url)
+        is_list = url.hostname == "app.avito.ru" and url.path == "/api/11/items"
+        if is_list:
+            list_status.append(response.status)
+            print(f"Список /api/11/items: HTTP {response.status}")
+        if (is_list or response.request.is_navigation_request()) and response.status in (403, 429):
+            denied.append(response.status)
+
+    tab.on("response", observe)
+    page = tab.goto("https://www.avito.ru/rossiya/vakansii", wait_until="commit", timeout=20000)
+    if page is None:
+        print("Основная страница не вернула HTTP-ответ.")
+        return 1
+    print(f"Страница вакансий: HTTP {page.status}")
+    if not page.ok or denied:
+        return 1
+
+    cards = tab.locator('[data-marker="item"]')
+    challenge = tab.get_by_text(
+        re.compile(r"подтвердите,? что вы не робот|доступ ограничен|пройдите проверку безопасности", re.I)
+    )
+    deadline = monotonic() + 8
+    while monotonic() < deadline:
+        if denied:
+            return 1
+        if challenge.first.is_visible() or tab.locator('iframe[src*="captcha" i]').first.is_visible():
+            print("Страница запросила проверку доступа.")
+            return 1
+        if list_status and cards.count():
+            break
+        tab.wait_for_timeout(250)
+    if denied:
+        return 1
+    count = cards.count()
+    if not list_status:
+        print("Запрос /api/11/items за время наблюдения не обнаружен.")
+    print(f"Элементов карточек в DOM: {count}")
+    return 0 if count or any(200 <= status < 300 for status in list_status) else 1
+
+
+def live_test():
+    from playwright.sync_api import Error, TimeoutError, sync_playwright
+
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            try:
+                return observe_page(browser.new_page())
+            finally:
+                browser.close()
+    except TimeoutError:
+        print("Истекло время ожидания страницы.")
+    except Error:
+        print("Ошибка Chromium при запуске или загрузке страницы.")
+    return 1
 
 
 def local_test(status):
@@ -96,15 +165,24 @@ def local_test(status):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="Однократно открыть публичную страницу вакансий в Chromium")
     mode.add_argument("--har", type=Path, help="Проверить локальный HAR без сетевых запросов")
     mode.add_argument("--status", type=int, choices=[200, 403, 429], default=200,
                       help="Ответ второй страницы локального стенда")
     args = parser.parse_args()
-    if args.har:
+    if args.live:
+        result = live_test()
+    elif args.har:
         try:
             result = inspect_har(args.har)
-        except (OSError, ValueError, TypeError, KeyError):
-            parser.exit(2, "Не удалось прочитать HAR. Нужен JSON с log.entries.\n")
+        except FileNotFoundError:
+            parser.exit(2, f"Файл не найден: {args.har}. Укажите путь на компьютере, где запущен скрипт.\n")
+        except OSError as exc:
+            parser.exit(2, f"Не удалось открыть {args.har}: {exc.strerror}.\n")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            parser.exit(2, "Файл не содержит читаемый JSON. Экспортируйте HAR из вкладки Network.\n")
+        except (KeyError, TypeError, ValueError):
+            parser.exit(2, "Неверная структура HAR: проверьте массив log.entries и записи запросов.\n")
     else:
         result = local_test(args.status)
     raise SystemExit(result)
