@@ -13,6 +13,17 @@ class RequestGuard
 
     public function get(string $url, string $accept = 'application/json'): Response
     {
+        return $this->withPermit(function (callable $record) use ($accept, $url) {
+            $response = Http::accept($accept)->timeout(30)->connectTimeout(10)
+                ->withOptions(['allow_redirects' => false])->get($url);
+            $record($response->status(), $response->header('Retry-After'));
+
+            return $response;
+        });
+    }
+
+    public function withPermit(callable $request): mixed
+    {
         $db = DB::connection('avito');
         $locked = $db->selectOne('SELECT pg_try_advisory_lock(?) AS locked', [self::LOCK_ID]);
         if (! filter_var($locked->locked ?? false, FILTER_VALIDATE_BOOLEAN)) {
@@ -45,38 +56,40 @@ class RequestGuard
             $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
 
             try {
-                $response = Http::accept($accept)->timeout(30)->connectTimeout(10)
-                    ->withOptions(['allow_redirects' => false])->get($url);
+                return $request($this->recordStatus(...));
             } finally {
                 $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
             }
+        } finally {
+            $db->selectOne('SELECT pg_advisory_unlock(?)', [self::LOCK_ID]);
+        }
+    }
 
-            if ($response->status() === 403) {
-                $db->table('request_state')->where('id', 1)->update(['blocked' => true]);
-            } elseif ($response->status() === 429) {
-                $now = CarbonImmutable::now('UTC');
-                $until = $now->addDay();
-                $retryAfter = $response->header('Retry-After');
-                if (is_string($retryAfter) && ctype_digit($retryAfter)) {
-                    $candidate = $now->addSeconds((int) $retryAfter);
+    private function recordStatus(int $status, ?string $retryAfter): void
+    {
+        if ($status === 403) {
+            DB::connection('avito')->table('request_state')->where('id', 1)->update(['blocked' => true]);
+        } elseif ($status === 429) {
+            $now = CarbonImmutable::now('UTC');
+            $until = $now->addDay();
+            if (is_string($retryAfter) && ctype_digit($retryAfter)) {
+                $candidate = $now->addSeconds((int) $retryAfter);
+                if ($candidate->greaterThan($until)) {
+                    $until = $candidate;
+                }
+            } elseif (is_string($retryAfter) && $retryAfter !== '') {
+                try {
+                    $candidate = CarbonImmutable::parse($retryAfter)->utc();
                     if ($candidate->greaterThan($until)) {
                         $until = $candidate;
                     }
-                } elseif (is_string($retryAfter) && $retryAfter !== '') {
-                    try {
-                        $candidate = CarbonImmutable::parse($retryAfter)->utc();
-                        if ($candidate->greaterThan($until)) {
-                            $until = $candidate;
-                        }
-                    } catch (\Exception) {
-                    }
+                } catch (\Exception) {
                 }
-                $db->table('request_state')->where('id', 1)->update(['paused_until' => $until->format('Y-m-d H:i:s.uP')]);
             }
-
-            return $response;
-        } finally {
-            $db->selectOne('SELECT pg_advisory_unlock(?)', [self::LOCK_ID]);
+            DB::connection('avito')->update(
+                'UPDATE request_state SET paused_until = GREATEST(paused_until, ?) WHERE id = 1',
+                [$until->format('Y-m-d H:i:s.uP')]
+            );
         }
     }
 }

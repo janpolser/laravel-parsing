@@ -1,9 +1,11 @@
 """Проверка цепочки на локальном стенде или исследование сохранённого HAR."""
 import argparse
 import json
+import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from subprocess import PIPE, Popen
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -32,7 +34,7 @@ def inspect_har(path):
     return 0 if found else 1
 
 
-def observe_page(tab):
+def observe_page(tab, record):
     from time import monotonic
 
     list_status = []
@@ -44,8 +46,9 @@ def observe_page(tab):
         if is_list:
             list_status.append(response.status)
             print(f"Список /api/11/items: HTTP {response.status}")
-        if (is_list or response.request.is_navigation_request()) and response.status in (403, 429):
+        if (url.hostname == "avito.ru" or (url.hostname or "").endswith(".avito.ru")) and response.status in (403, 429):
             denied.append(response.status)
+            record(response.status, response.headers.get("retry-after"))
 
     tab.on("response", observe)
     page = tab.goto("https://www.avito.ru/rossiya/vakansii", wait_until="commit", timeout=20000)
@@ -79,19 +82,55 @@ def observe_page(tab):
     return 0 if count or any(200 <= status < 300 for status in list_status) else 1
 
 
-def live_test():
+def gateway_proxy():
+    message = "Для режима gateway задайте AVITO_GATEWAY_URL в формате socks5://хост:порт."
+    try:
+        url = urlsplit(os.environ.get("AVITO_GATEWAY_URL", ""))
+        if (url.scheme != "socks5" or not url.hostname or not url.port or url.username is not None
+                or url.password is not None or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError
+        return {"server": f"socks5://{url.netloc}"}
+    except ValueError:
+        raise ValueError(message) from None
+
+
+def guarded_live(route):
+    helper = Path(__file__).with_name("avito_browser_guard.php")
+    try:
+        with Popen(["php", str(helper)], stdin=PIPE, stdout=PIPE, text=True) as guard:
+            try:
+                if guard.stdout.readline().strip() != "ready":
+                    return 1
+
+                def record(status, retry_after):
+                    guard.stdin.write(json.dumps({"status": status, "retry_after": retry_after}) + "\n")
+                    guard.stdin.flush()
+                    if guard.stdout.readline().strip() != "saved":
+                        raise RuntimeError("Ограничитель не подтвердил сохранение ответа.")
+
+                proxy = gateway_proxy() if route == "gateway" else None
+                result = live_test(proxy, record)
+            finally:
+                guard.stdin.close()
+            return result if guard.wait() == 0 else 1
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Проверка остановлена. {exc}")
+        return 1
+
+
+def live_test(proxy, record):
     from playwright.sync_api import Error, TimeoutError, sync_playwright
 
     stage = "запуск Playwright"
     try:
         with sync_playwright() as pw:
             stage = "запуск Chromium"
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(proxy=proxy)
             try:
                 stage = "создание вкладки"
                 tab = browser.new_page()
                 stage = "загрузка и проверка страницы"
-                return observe_page(tab)
+                return observe_page(tab, record)
             finally:
                 browser.close()
     except TimeoutError:
@@ -179,9 +218,12 @@ if __name__ == "__main__":
     mode.add_argument("--har", type=Path, help="Проверить локальный HAR без сетевых запросов")
     mode.add_argument("--status", type=int, choices=[200, 403, 429], default=200,
                       help="Ответ второй страницы локального стенда")
+    parser.add_argument("--route", choices=("direct", "gateway"), help="Маршрут для --live (по умолчанию direct)")
     args = parser.parse_args()
+    if args.route and not args.live:
+        parser.error("--route применяется только вместе с --live")
     if args.live:
-        result = live_test()
+        result = guarded_live(args.route or "direct")
     elif args.har:
         try:
             result = inspect_har(args.har)
