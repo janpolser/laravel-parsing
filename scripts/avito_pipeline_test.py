@@ -82,17 +82,27 @@ def observe_page(tab):
 def live_test():
     from playwright.sync_api import Error, TimeoutError, sync_playwright
 
+    stage = "запуск Playwright"
     try:
         with sync_playwright() as pw:
+            stage = "запуск Chromium"
             browser = pw.chromium.launch()
             try:
-                return observe_page(browser.new_page())
+                stage = "создание вкладки"
+                tab = browser.new_page()
+                stage = "загрузка и проверка страницы"
+                return observe_page(tab)
             finally:
                 browser.close()
     except TimeoutError:
-        print("Истекло время ожидания страницы.")
-    except Error:
-        print("Ошибка Chromium при запуске или загрузке страницы.")
+        print(f"Истекло время ожидания. Этап — {stage}.")
+    except Error as exc:
+        # Полный журнал Playwright может содержать URL с параметрами.
+        operation = re.match(r"[A-Za-z]+\.[A-Za-z_]+(?=:)", str(exc))
+        network = re.search(r"\bnet::ERR_[A-Z0-9_]+\b", str(exc))
+        details = [m.group() for m in (operation, network) if m]
+        reason = ", ".join(details) or type(exc).__name__
+        print(f"Сбой на этапе «{stage}» ({reason}).")
     return 1
 
 
