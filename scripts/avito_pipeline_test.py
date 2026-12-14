@@ -1,11 +1,12 @@
-"""Проверка цепочки на локальном стенде или исследование сохранённого HAR."""
+"""Разовая проверка страницы в Chromium, локальный стенд или анализ HAR."""
 import argparse
 import json
 import os
 import re
+from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from subprocess import PIPE, Popen
+from tempfile import NamedTemporaryFile
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -34,21 +35,78 @@ def inspect_har(path):
     return 0 if found else 1
 
 
-def observe_page(tab, record):
+def retry_hint(value):
+    if not value:
+        return "отсутствует"
+    if re.fullmatch(r"[0-9]{1,12}", value):
+        return f"{value} с"
+    try:
+        return parsedate_to_datetime(value).isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return "не удалось разобрать"
+
+
+CAPTCHA_SELECTOR = 'iframe[src*="captcha" i], [data-marker*="captcha" i]'
+
+
+def report_denial(tab):
+    from playwright.sync_api import Error
+
+    # Во время диагностики блокируем последующие загрузки страницы.
+    tab.route("**/*", lambda route: route.abort())
+    # Печатаем только известные фразы, чтобы URL и данные страницы не попали в журнал.
+    phrases = re.compile(
+        r"доступ (?:временно )?ограничен|слишком много запросов|попробуйте позже|"
+        r"подтвердите,? что вы не робот|проверка безопасности|captcha|too many requests|access denied",
+        re.I,
+    )
+    try:
+        tab.wait_for_load_state("domcontentloaded", timeout=1500)
+    except Error:
+        pass
+    try:
+        title = phrases.search(tab.title())
+        message = phrases.search(tab.locator("body").inner_text(timeout=800))
+        captcha = tab.locator(CAPTCHA_SELECTOR).count()
+        print("Заголовок страницы —", title.group() if title else "нет известной фразы")
+        print("Текст страницы —", message.group() if message else "нет известной фразы")
+        print("Элементы CAPTCHA —", "обнаружены" if captcha else "не обнаружены")
+    except Error:
+        print("Не удалось прочитать страницу отказа.")
+    try:
+        image = tab.screenshot(timeout=2500)
+        folder = Path(__file__).resolve().parents[1] / "storage/app/private/avito"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with NamedTemporaryFile(dir=folder, prefix="denial-", suffix=".png", delete=False) as output:
+            output.write(image)
+        print("Снимок страницы сохранён в", output.name)
+    except (Error, OSError):
+        print("Не удалось сохранить снимок страницы отказа.")
+    return 1
+
+
+def observe_page(tab):
     from time import monotonic
 
     list_status = []
-    denied = []
+    denied = False
 
     def observe(response):
+        nonlocal denied
         url = urlsplit(response.url)
         is_list = url.hostname == "app.avito.ru" and url.path == "/api/11/items"
         if is_list:
             list_status.append(response.status)
             print(f"Список /api/11/items: HTTP {response.status}")
         if (url.hostname == "avito.ru" or (url.hostname or "").endswith(".avito.ru")) and response.status in (403, 429):
-            denied.append(response.status)
-            record(response.status, response.headers.get("retry-after"))
+            denied = True
+            retry_after = response.headers.get("retry-after")
+            source = "ресурс страницы"
+            if is_list:
+                source = "список вакансий"
+            elif response.request.is_navigation_request() and response.request.frame == tab.main_frame:
+                source = "основная страница"
+            print(f"Отказ HTTP {response.status} ({source}). Retry-After — {retry_hint(retry_after)}.")
 
     tab.on("response", observe)
     page = tab.goto("https://www.avito.ru/rossiya/vakansii", wait_until="commit", timeout=20000)
@@ -56,7 +114,9 @@ def observe_page(tab, record):
         print("Основная страница не вернула HTTP-ответ.")
         return 1
     print(f"Страница вакансий: HTTP {page.status}")
-    if not page.ok or denied:
+    if denied:
+        return report_denial(tab)
+    if not page.ok:
         return 1
 
     cards = tab.locator('[data-marker="item"]')
@@ -66,15 +126,15 @@ def observe_page(tab, record):
     deadline = monotonic() + 8
     while monotonic() < deadline:
         if denied:
-            return 1
-        if challenge.first.is_visible() or tab.locator('iframe[src*="captcha" i]').first.is_visible():
+            return report_denial(tab)
+        if challenge.first.is_visible() or tab.locator(CAPTCHA_SELECTOR).first.is_visible():
             print("Страница запросила проверку доступа.")
-            return 1
+            return report_denial(tab)
         if list_status and cards.count():
             break
         tab.wait_for_timeout(250)
     if denied:
-        return 1
+        return report_denial(tab)
     count = cards.count()
     if not list_status:
         print("Запрос /api/11/items за время наблюдения не обнаружен.")
@@ -97,33 +157,16 @@ def gateway_proxy():
         raise ValueError(message) from None
 
 
-def guarded_live(route):
-    helper = Path(__file__).with_name("avito_browser_guard.php")
+def live_test(route):
+    from playwright.sync_api import Error, TimeoutError, sync_playwright
+
     try:
-        with Popen(["php", str(helper)], stdin=PIPE, stdout=PIPE, text=True) as guard:
-            try:
-                if guard.stdout.readline().strip() != "ready":
-                    return 1
-
-                def record(status, retry_after):
-                    guard.stdin.write(json.dumps({"status": status, "retry_after": retry_after}) + "\n")
-                    guard.stdin.flush()
-                    if guard.stdout.readline().strip() != "saved":
-                        raise RuntimeError("Ограничитель не подтвердил сохранение ответа.")
-
-                proxy = gateway_proxy() if route == "gateway" else None
-                result = live_test(proxy, record)
-            finally:
-                guard.stdin.close()
-            return result if guard.wait() == 0 else 1
-    except (OSError, ValueError, RuntimeError) as exc:
+        proxy = gateway_proxy() if route == "gateway" else None
+    except ValueError as exc:
         print(f"Проверка остановлена. {exc}")
         return 1
 
-
-def live_test(proxy, record):
-    from playwright.sync_api import Error, TimeoutError, sync_playwright
-
+    print(f"Маршрут — {route}.", flush=True)
     stage = "запуск Playwright"
     try:
         with sync_playwright() as pw:
@@ -133,7 +176,7 @@ def live_test(proxy, record):
                 stage = "создание вкладки"
                 tab = browser.new_page()
                 stage = "загрузка и проверка страницы"
-                return observe_page(tab, record)
+                return observe_page(tab)
             finally:
                 browser.close()
     except TimeoutError:
@@ -226,7 +269,7 @@ if __name__ == "__main__":
     if args.route and not args.live:
         parser.error("--route применяется только вместе с --live")
     if args.live:
-        result = guarded_live(args.route or "direct")
+        result = live_test(args.route or "direct")
     elif args.har:
         try:
             result = inspect_har(args.har)
