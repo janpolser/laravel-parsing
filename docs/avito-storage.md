@@ -36,8 +36,11 @@ docker compose --project-name laravel-avito-local --env-file storage/app/private
 python /var/www/scripts/avito_pipeline_test.py --live --route direct
 ```
 
-Для выхода через один фиксированный шлюз передайте в окружении контейнера
-`AVITO_GATEWAY_URL` с адресом вида `socks5://имя-шлюза:порт` и выберите режим:
+В режиме шлюза runner берёт первый непустой адрес из `SCRAPER_PROXY_URLS`
+(разделитель — запятая или перевод строки). При наличии `AVITO_GATEWAY_URL`
+используется этот явно заданный адрес. Передайте переменную через окружение
+Compose или его `--env-file`. Параметры из окружения другого проекта
+автоматически в runner не попадают.
 
 ```bash
 python /var/www/scripts/avito_pipeline_test.py --live --route gateway

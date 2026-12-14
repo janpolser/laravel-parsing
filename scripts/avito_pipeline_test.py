@@ -83,10 +83,13 @@ def observe_page(tab, record):
 
 
 def gateway_proxy():
-    message = "Для режима gateway задайте AVITO_GATEWAY_URL в формате socks5://хост:порт."
+    entries = re.split(r"[,\n]", os.getenv("SCRAPER_PROXY_URLS", ""))
+    first = next((entry.strip() for entry in entries if entry.strip()), "")
+    gateway = os.getenv("AVITO_GATEWAY_URL", "").strip() or first
+    message = "Нужен SOCKS5-шлюз без авторизации в AVITO_GATEWAY_URL или первой записи SCRAPER_PROXY_URLS."
     try:
-        url = urlsplit(os.environ.get("AVITO_GATEWAY_URL", ""))
-        if (url.scheme != "socks5" or not url.hostname or not url.port or url.username is not None
+        url = urlsplit(gateway)
+        if (url.scheme not in ("socks5", "socks5h") or not url.hostname or not url.port or url.username is not None
                 or url.password is not None or url.path not in ("", "/") or url.query or url.fragment):
             raise ValueError
         return {"server": f"socks5://{url.netloc}"}
