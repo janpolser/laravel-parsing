@@ -1,0 +1,11 @@
+# Merge with docker-compose.avito.yml on the shared Docker host.
+services:
+  avito-runner:
+    networks: [default, gateways]
+    environment:
+      AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-http://proxy_gateway_1:8080}
+
+networks:
+  gateways:
+    external: true
+    name: univac-avito-gateways

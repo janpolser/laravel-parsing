@@ -56,6 +56,7 @@ def report_denial(tab):
     tab.route("**/*", lambda route: route.abort())
     # Печатаем только известные фразы, чтобы URL и данные страницы не попали в журнал.
     phrases = re.compile(
+        r"страница не загрузилась из-за проблем с IP|с него ид[её]т очень много запросов|"
         r"доступ (?:временно )?ограничен|слишком много запросов|попробуйте позже|"
         r"подтвердите,? что вы не робот|проверка безопасности|captcha|too many requests|access denied",
         re.I,
@@ -66,10 +67,11 @@ def report_denial(tab):
         pass
     try:
         title = phrases.search(tab.title())
-        message = phrases.search(tab.locator("body").inner_text(timeout=800))
+        body = " ".join(tab.locator("body").inner_text(timeout=800).split())
+        messages = dict.fromkeys(phrases.findall(body))
         captcha = tab.locator(CAPTCHA_SELECTOR).count()
         print("Заголовок страницы —", title.group() if title else "нет известной фразы")
-        print("Текст страницы —", message.group() if message else "нет известной фразы")
+        print("Текст страницы —", ". ".join(messages) or "нет известной фразы")
         print("Элементы CAPTCHA —", "обнаружены" if captcha else "не обнаружены")
     except Error:
         print("Не удалось прочитать страницу отказа.")
@@ -146,13 +148,14 @@ def gateway_proxy():
     entries = re.split(r"[,\n]", os.getenv("SCRAPER_PROXY_URLS", ""))
     first = next((entry.strip() for entry in entries if entry.strip()), "")
     gateway = os.getenv("AVITO_GATEWAY_URL", "").strip() or first
-    message = "Нужен SOCKS5-шлюз без авторизации в AVITO_GATEWAY_URL или первой записи SCRAPER_PROXY_URLS."
+    message = "Нужен HTTP- или SOCKS5-шлюз без авторизации в AVITO_GATEWAY_URL или первой записи SCRAPER_PROXY_URLS."
     try:
         url = urlsplit(gateway)
-        if (url.scheme not in ("socks5", "socks5h") or not url.hostname or not url.port or url.username is not None
+        if (url.scheme not in ("http", "socks5", "socks5h") or not url.hostname or not url.port or url.username is not None
                 or url.password is not None or url.path not in ("", "/") or url.query or url.fragment):
             raise ValueError
-        return {"server": f"socks5://{url.netloc}"}
+        scheme = "http" if url.scheme == "http" else "socks5"
+        return {"server": f"{scheme}://{url.netloc}"}
     except ValueError:
         raise ValueError(message) from None
 
