@@ -231,3 +231,16 @@ Schedule::command('gossluzhba:collect-vacancies --details-limit=0 --sleep-ms=150
         }
     })
     ->withoutOverlapping();
+
+// Avito
+Schedule::command('avito:feed')
+    ->lastDayOfMonth('07:00')
+    ->timezone('Europe/Moscow')
+    ->appendOutputTo('/proc/1/fd/1')
+    ->withoutOverlapping();
+
+Schedule::command('avito:refresh')
+    ->cron('0 3 1 * *')
+    ->timezone('Europe/Moscow')
+    ->appendOutputTo('/proc/1/fd/1')
+    ->withoutOverlapping();

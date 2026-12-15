@@ -6,6 +6,7 @@ uses(Tests\TestCase::class);
 
 test('сборы распределены по неделе и публикация не запускается по отдельному расписанию', function () {
     $events = collect(app(Schedule::class)->events());
+    $lastDayOfMonth = \Carbon\Carbon::now()->endOfMonth()->day;
     $expected = [
         'pyaterochka:vacancy-5ka' => '0 7 * * 1',
         'perekrestok:collect-vacancies' => '0 7 * * 1',
@@ -24,6 +25,7 @@ test('сборы распределены по неделе и публикац�
         'vkusvill:collect-vacancies' => '0 7 * * 0',
         'vkusvill:collect-vacancies --section=all' => '0 7 * * 0',
         'kuper:collect-vacancies' => '0 7 * * 0',
+        'avito:feed' => '0 7 '.$lastDayOfMonth.' * *',
     ];
     foreach ($expected as $command => $cron) {
         $matching = $events->filter(fn ($event) => str_contains($event->command ?? '', $command));

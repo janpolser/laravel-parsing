@@ -29,4 +29,32 @@ class VacancyStorage
 
         DB::connection('avito')->table('vacancies')->upsert([$record], ['source_id'], $updateFields);
     }
+
+    public function insertNew(array $vacancies): int
+    {
+        $seenAt = now('UTC')->format('Y-m-d H:i:s');
+        $records = [];
+        foreach ($vacancies as $vacancy) {
+            $id = trim((string) ($vacancy['source_id'] ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $records[] = [
+                'source_id' => $id,
+                'url' => $vacancy['url'] ?? null,
+                'title' => $vacancy['title'] ?? null,
+                'description' => $vacancy['description'] ?? null,
+                'company' => $vacancy['company'] ?? null,
+                'location' => $vacancy['location'] ?? null,
+                'source_published_at' => $vacancy['source_published_at'] ?? null,
+                'first_seen_at' => $seenAt,
+                'last_seen_at' => $seenAt,
+            ];
+        }
+        if ($records === []) {
+            return 0;
+        }
+
+        return DB::connection('avito')->table('vacancies')->insertOrIgnore($records);
+    }
 }

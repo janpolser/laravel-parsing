@@ -8,4 +8,8 @@ return [
     'page' => env('AVITO_APP_PAGE', 1),
     'request_delay_min_ms' => (int) env('AVITO_REQUEST_DELAY_MIN_MS', 15000),
     'request_delay_max_ms' => (int) env('AVITO_REQUEST_DELAY_MAX_MS', 30000),
+    'skip_employer_types' => array_values(array_filter(array_map(
+        static fn ($type): string => trim((string) $type),
+        explode(',', (string) env('AVITO_SKIP_EMPLOYER_TYPES', 'Посредник'))
+    ), static fn ($type): bool => $type !== '')),
 ];

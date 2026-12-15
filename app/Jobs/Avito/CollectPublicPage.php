@@ -21,8 +21,7 @@ class CollectPublicPage implements ShouldQueue
         public int $page,
         public int $lastPage = 1,
         public bool $chain = false,
-    ) {
-    }
+    ) {}
 
     public function handle(RequestGuard $guard, AvitoBrowser $browser, PublicVacancies $parser, VacancyStorage $storage): void
     {
