@@ -5,6 +5,11 @@ services:
     environment:
       AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-http://proxy_gateway_1:8080}
 
+  avito-worker:
+    networks: [default, gateways]
+    environment:
+      AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-http://proxy_gateway_1:8080}
+
 networks:
   gateways:
     external: true

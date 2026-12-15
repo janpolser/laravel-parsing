@@ -43,6 +43,15 @@ return [
             'after_commit' => false,
         ],
 
+        'avito' => [
+            'driver' => 'database',
+            'connection' => 'avito',
+            'table' => 'jobs',
+            'queue' => 'avito',
+            'retry_after' => (int) env('AVITO_QUEUE_RETRY_AFTER', 180),
+            'after_commit' => false,
+        ],
+
         'beanstalkd' => [
             'driver' => 'beanstalkd',
             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),
@@ -105,7 +114,7 @@ return [
 
     'failed' => [
         'driver' => env('QUEUE_FAILED_DRIVER', 'database-uuids'),
-        'database' => env('DB_CONNECTION', 'sqlite'),
+        'database' => env('QUEUE_FAILED_CONNECTION', env('DB_CONNECTION', 'sqlite')),
         'table' => 'failed_jobs',
     ],
 

@@ -1,3 +1,22 @@
+x-avito-env: &avito-env
+  AVITO_DB_HOST: avito-db
+  AVITO_DB_PORT: "5432"
+  AVITO_DB_DATABASE: ${AVITO_DB_DATABASE:-avito}
+  AVITO_DB_USERNAME: ${AVITO_DB_USERNAME:-avito}
+  AVITO_DB_PASSWORD: ${AVITO_DB_PASSWORD:?Не задан AVITO_DB_PASSWORD}
+  AVITO_APP_API_KEY: ${AVITO_APP_API_KEY:-}
+  AVITO_APP_SEARCH_URL: ${AVITO_APP_SEARCH_URL:-}
+  AVITO_APP_LOCATION_ID: ${AVITO_APP_LOCATION_ID:-648760}
+  SCRAPER_PROXY_URLS: ${SCRAPER_PROXY_URLS:-}
+  AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-}
+  AVITO_APP_PAGE: ${AVITO_APP_PAGE:-1}
+  AVITO_REQUEST_DELAY_MIN_MS: ${AVITO_REQUEST_DELAY_MIN_MS:-15000}
+  AVITO_REQUEST_DELAY_MAX_MS: ${AVITO_REQUEST_DELAY_MAX_MS:-30000}
+  QUEUE_CONNECTION: avito
+  QUEUE_FAILED_CONNECTION: avito
+  CACHE_STORE: array
+  SESSION_DRIVER: array
+
 services:
   avito-runner:
     profiles: [runner]
@@ -9,18 +28,21 @@ services:
     restart: unless-stopped
     volumes:
       - .:/var/www
-    environment:
-      AVITO_DB_HOST: avito-db
-      AVITO_DB_PORT: "5432"
-      AVITO_DB_DATABASE: ${AVITO_DB_DATABASE:-avito}
-      AVITO_DB_USERNAME: ${AVITO_DB_USERNAME:-avito}
-      AVITO_DB_PASSWORD: ${AVITO_DB_PASSWORD:?Не задан AVITO_DB_PASSWORD}
-      AVITO_APP_API_KEY: ${AVITO_APP_API_KEY:-}
-      AVITO_APP_SEARCH_URL: ${AVITO_APP_SEARCH_URL:-}
-      AVITO_APP_LOCATION_ID: ${AVITO_APP_LOCATION_ID:-648760}
-      SCRAPER_PROXY_URLS: ${SCRAPER_PROXY_URLS:-}
-      AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-}
-      AVITO_APP_PAGE: ${AVITO_APP_PAGE:-1}
+    environment: *avito-env
+    depends_on:
+      avito-db:
+        condition: service_healthy
+
+  avito-worker:
+    build: ./docker/avito
+    init: true
+    shm_size: 256mb
+    working_dir: /var/www
+    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=180"]
+    restart: unless-stopped
+    volumes:
+      - .:/var/www
+    environment: *avito-env
     depends_on:
       avito-db:
         condition: service_healthy

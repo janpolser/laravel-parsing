@@ -1,11 +1,15 @@
-FROM mcr.microsoft.com/playwright/python:v1.58.0-noble
-
-RUN python -m pip install --no-cache-dir playwright==1.58.0
+FROM php:8.3-cli
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        php8.3-cli php8.3-pgsql php8.3-xml php8.3-mbstring php8.3-curl \
-        php8.3-gd php8.3-zip php8.3-sqlite3 \
+        libpq-dev python3 python3-pip xvfb xauth \
+    && docker-php-ext-install pdo_pgsql \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+RUN python3 -m pip install --no-cache-dir --break-system-packages playwright==1.58.0 \
+    && python3 -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /var/www

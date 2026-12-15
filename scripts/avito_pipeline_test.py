@@ -101,13 +101,12 @@ def observe_page(tab):
             list_status.append(response.status)
             print(f"Список /api/11/items: HTTP {response.status}")
         if (url.hostname == "avito.ru" or (url.hostname or "").endswith(".avito.ru")) and response.status in (403, 429):
+            is_main = response.request.is_navigation_request() and response.request.frame == tab.main_frame
+            if not is_list and not is_main:
+                return
             denied = True
             retry_after = response.headers.get("retry-after")
-            source = "ресурс страницы"
-            if is_list:
-                source = "список вакансий"
-            elif response.request.is_navigation_request() and response.request.frame == tab.main_frame:
-                source = "основная страница"
+            source = "список вакансий" if is_list else "основная страница"
             print(f"Отказ HTTP {response.status} ({source}). Retry-After — {retry_hint(retry_after)}.")
 
     tab.on("response", observe)
@@ -118,18 +117,25 @@ def observe_page(tab):
     print(f"Страница вакансий: HTTP {page.status}")
     if denied:
         return report_denial(tab)
-    if not page.ok:
+    if not page.ok and page.status != 439:
         return 1
 
     cards = tab.locator('[data-marker="item"]')
+    pending = tab.get_by_text(re.compile(r"нужна небольшая проверка браузера|доступ ограничен:?\s*проверка безопасности", re.I))
     challenge = tab.get_by_text(
         re.compile(r"подтвердите,? что вы не робот|доступ ограничен|пройдите проверку безопасности", re.I)
     )
     deadline = monotonic() + 8
+    checked = False
     while monotonic() < deadline:
         if denied:
             return report_denial(tab)
-        if challenge.first.is_visible() or tab.locator(CAPTCHA_SELECTOR).first.is_visible():
+        if pending.first.is_visible():
+            if not checked:
+                print("Страница выполняет проверку браузера, ожидаем завершения.")
+                checked = True
+                deadline = monotonic() + 20
+        elif challenge.first.is_visible() or tab.locator(CAPTCHA_SELECTOR).first.is_visible():
             print("Страница запросила проверку доступа.")
             return report_denial(tab)
         if list_status and cards.count():
@@ -160,7 +166,7 @@ def gateway_proxy():
         raise ValueError(message) from None
 
 
-def live_test(route):
+def live_test(route, headful=False):
     from playwright.sync_api import Error, TimeoutError, sync_playwright
 
     try:
@@ -174,7 +180,7 @@ def live_test(route):
     try:
         with sync_playwright() as pw:
             stage = "запуск Chromium"
-            browser = pw.chromium.launch(proxy=proxy)
+            browser = pw.chromium.launch(proxy=proxy, headless=not headful)
             try:
                 stage = "создание вкладки"
                 tab = browser.new_page()
@@ -268,11 +274,14 @@ if __name__ == "__main__":
     mode.add_argument("--status", type=int, choices=[200, 403, 429], default=200,
                       help="Ответ второй страницы локального стенда")
     parser.add_argument("--route", choices=("direct", "gateway"), help="Маршрут для --live (по умолчанию direct)")
+    parser.add_argument("--headful", action="store_true", help="Запустить Chromium с видимым окном для --live")
     args = parser.parse_args()
     if args.route and not args.live:
         parser.error("--route применяется только вместе с --live")
+    if args.headful and not args.live:
+        parser.error("--headful применяется только вместе с --live")
     if args.live:
-        result = live_test(args.route or "direct")
+        result = live_test(args.route or "direct", args.headful)
     elif args.har:
         try:
             result = inspect_har(args.har)
