@@ -10,11 +10,19 @@
 ## Принятые решения
 
 - Источник данных — API `app.avito.ru/api/11/items` с ключом из приватного env.
-- Локации импортируются через `www.avito.ru/web/1/slocations`; список городов
-  вручную не ведётся. Это поисковый endpoint: запросы формируются по названиям
-  регионов/городов со страницы `/regions` либо передаются через `--query`.
+- Список городов берётся со страницы `/regions`: элементы
+  `a[data-marker^="city("]` содержат `slug` и название. Это один запрос вместо
+  обхода `slocations` по всем городам.
+- `avito_location_id` резолвится лениво через `web/1/slocations` отдельной
+  командой `avito:resolve-locations` и кэшируется в `avito_locations`.
+- Категории вакансий импортируются со страницы `/rossiya/vakansii` в
+  `avito_categories` (числовой `avito_category_id`, `filter_params`, url/slug).
+  Срезы по категориям нужны в первую очередь для крупных городов, где базовый
+  срез упирается в лимит страниц; для маленьких городов достаточно категории 111.
 - Куки для `slocations` не храним в env и Git: Playwright-сессия сама получает их
   при открытии страницы Авито, затем вызывает `slocations` из контекста страницы.
+- Браузерная сессия привязана к выходному IP шлюза: если IP меняется внутри
+  сессии, команда останавливается и не отправляет старые cookies с новым IP.
 - Публичный URL вакансии храним как `https://www.avito.ru/{id}`; он отдаёт 301
   на канонический адрес и не требует дополнительного запроса при сборе.
 - Первичный полный обход — только вручную, не в расписании.
@@ -80,7 +88,8 @@
 Первичный запуск (вручную, один раз):
 
 ```bash
-php artisan avito:import-locations --discover-regions
+php artisan avito:import-locations
+php artisan avito:resolve-locations --limit=50
 php artisan avito:plan-slices
 php artisan avito:queue-bootstrap
 ```
@@ -90,6 +99,16 @@ php artisan avito:queue-bootstrap
 ```bash
 php artisan avito:refresh
 ```
+
+Оценка объёма без сбора страниц (только первая страница API на локацию):
+
+```bash
+php artisan avito:probe-slices --limit=50 --delay-ms=500
+```
+
+`probe-slices` ротирует шлюзы из `AVITO_GATEWAY_URLS` или `--gateway`,
+переключается на следующий при 429/403, а если все шлюзы недоступны — ждёт
+`--wait-seconds` (по умолчанию 120 с) и повторяет до `--cycles` (по умолчанию 5) попыток.
 
 `avito:refresh` ставит в очередь только завершённые срезы (`state=exhausted`),
 проверенные более 28 дней назад. Полный повторный обход — только ручной запуск
@@ -105,13 +124,17 @@ php artisan avito:queue-bootstrap
 - [x] Миграция `avito_locations` и `avito_collection_slices`.
 - [x] Playwright-скрипт `scripts/avito_locations.py` для `slocations` без
   сохранения кук.
-- [x] Команда `avito:import-locations` с режимами `--query` и
-  `--discover-regions`.
+- [x] Команда `avito:import-locations` — импорт городов со страницы `/regions`
+  (`slug` + имя) без хранения кук.
+- [x] Команда `avito:resolve-locations` — ленивый резолв `avito_location_id`
+  через `slocations`.
 - [x] API-клиент `AvitoApi` для `app.avito.ru/api/11/items` через шлюз.
 - [x] Задание `SyncSlice` с режимами первичного обхода и месячной сверки.
 - [x] Команды `avito:plan-slices`, `avito:queue-bootstrap`, `avito:refresh`.
 - [x] Месячный планировщик `avito:refresh` (1-го числа, 03:00 МСК);
   первичный обход в расписание не входит.
+- [x] Команда `avito:probe-slices` и таблица `avito_probe_results` для оценки
+  объёма по первой странице API без записи вакансий.
 - [ ] Тесты импорта локаций и месячной сверки.
 
 ## Открытые проверки

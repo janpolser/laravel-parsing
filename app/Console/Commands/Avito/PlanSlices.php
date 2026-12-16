@@ -38,7 +38,9 @@ class PlanSlices extends Command
             return self::FAILURE;
         }
 
-        $locations = DB::connection('avito')->table('avito_locations')->where('is_active', true);
+        $locations = DB::connection('avito')->table('avito_locations')
+            ->where('is_active', true)
+            ->whereNotNull('avito_location_id');
         $filter = array_values(array_filter(array_map('intval', (array) $this->option('location'))));
         if ($filter !== []) {
             $locations->whereIn('avito_location_id', $filter);

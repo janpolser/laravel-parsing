@@ -23,6 +23,8 @@ function createAvitoTestSchema(): void
         '2026_12_08_161326_create_avito_vacancies_table.php',
         '2026_12_08_165247_create_avito_request_state_table.php',
         '2026_12_15_000001_create_avito_locations_and_slices_tables.php',
+        '2026_12_15_000002_create_avito_categories_table.php',
+        '2026_12_15_000003_create_avito_probe_results_table.php',
         '2026_12_15_000000_create_avito_queue_tables.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
@@ -191,9 +193,10 @@ test('monthly refresh skips deeper pages when counters and first page are unchan
 
 test('plan slices creates slices for active locations and skips root by default', function () {
     DB::connection('avito')->table('avito_locations')->insert([
-        ['avito_location_id' => 621540, 'name' => 'Все регионы', 'depth' => 0, 'is_active' => true],
-        ['avito_location_id' => 637640, 'name' => 'Москва', 'depth' => 0, 'is_active' => true],
-        ['avito_location_id' => 637680, 'name' => 'Московская область', 'depth' => 0, 'is_active' => false],
+        ['slug' => 'all', 'avito_location_id' => 621540, 'name' => 'Все регионы', 'depth' => 0, 'is_active' => true],
+        ['slug' => 'moskva', 'avito_location_id' => 637640, 'name' => 'Москва', 'depth' => 0, 'is_active' => true],
+        ['slug' => 'moskovskaya_oblast', 'avito_location_id' => 637680, 'name' => 'Московская область', 'depth' => 0, 'is_active' => false],
+        ['slug' => 'kazan', 'avito_location_id' => null, 'name' => 'Казань', 'depth' => 0, 'is_active' => true],
     ]);
 
     $this->artisan('avito:plan-slices')->assertSuccessful();

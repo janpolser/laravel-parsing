@@ -9,7 +9,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::connection('avito')->create('avito_locations', function (Blueprint $table) {
-            $table->bigInteger('avito_location_id')->primary();
+            $table->id();
+            $table->bigInteger('avito_location_id')->nullable()->unique();
+            $table->string('slug')->nullable()->unique();
             $table->bigInteger('parent_avito_location_id')->nullable()->index();
             $table->string('name');
             $table->unsignedTinyInteger('depth')->default(0);

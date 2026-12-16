@@ -14,17 +14,18 @@ class AvitoApi
     {
     }
 
-    public function fetch(int $locationId, int $page, int $categoryId = 111, ?string $query = null): array
+    public function fetch(int $locationId, int $page, int $categoryId = 111, ?string $query = null, ?string $proxy = null, int $timeout = 30): array
     {
         $url = $this->searchUrl->build($page, $locationId, $categoryId, $query);
         $options = ['allow_redirects' => false];
-        $proxy = $this->proxy();
+        $proxy = $proxy ?? $this->proxy();
         if ($proxy !== null) {
+            $this->assertProxy($proxy);
             $options['proxy'] = $proxy;
         }
         $response = Http::accept('application/json')
-            ->timeout(30)
-            ->connectTimeout(10)
+            ->timeout($timeout)
+            ->connectTimeout(min(10, $timeout))
             ->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'])
             ->withOptions($options)
             ->get($url);
@@ -111,28 +112,40 @@ class AvitoApi
         return hash('sha256', implode(',', array_column($rows, 'source_id')));
     }
 
+    public function proxies(): array
+    {
+        $raw = trim((string) getenv('AVITO_GATEWAY_URLS'));
+        if ($raw === '') {
+            $raw = trim((string) getenv('SCRAPER_PROXY_URLS'));
+        }
+        if ($raw === '') {
+            $single = trim((string) getenv('AVITO_GATEWAY_URL'));
+            $raw = $single;
+        }
+        $result = [];
+        foreach (preg_split('/[,\n]/', $raw) ?: [] as $entry) {
+            $entry = trim($entry);
+            if ($entry === '' || in_array($entry, $result, true)) {
+                continue;
+            }
+            $this->assertProxy($entry);
+            $result[] = $entry;
+        }
+
+        return $result;
+    }
+
     private function proxy(): ?string
     {
-        $entries = preg_split('/[,\n]/', (string) getenv('SCRAPER_PROXY_URLS')) ?: [];
-        $first = '';
-        foreach ($entries as $entry) {
-            $entry = trim($entry);
-            if ($entry !== '') {
-                $first = $entry;
-                break;
-            }
-        }
-        $gateway = trim((string) getenv('AVITO_GATEWAY_URL'));
-        $proxy = $gateway !== '' ? $gateway : $first;
-        if ($proxy === '') {
-            return null;
-        }
+        return $this->proxies()[0] ?? null;
+    }
+
+    private function assertProxy(string $proxy): void
+    {
         $parts = parse_url($proxy);
         if (! is_array($parts) || ! in_array($parts['scheme'] ?? '', ['http', 'https', 'socks5', 'socks5h'], true)
             || empty($parts['host']) || empty($parts['port'])) {
             throw new InvalidArgumentException('Некорректный адрес шлюза Avito.');
         }
-
-        return $proxy;
     }
 }

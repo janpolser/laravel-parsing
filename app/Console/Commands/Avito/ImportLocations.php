@@ -10,14 +10,9 @@ use Symfony\Component\Process\Process;
 class ImportLocations extends Command
 {
     protected $signature = 'avito:import-locations
-        {--query=* : Поисковые запросы для slocations}
-        {--location-id=621540 : Корневой ID локации}
-        {--limit=100 : Лимит локаций на запрос}
-        {--discover-regions : Собрать запросы со страницы /regions}
-        {--max-queries=300 : Максимум запросов при автообнаружении}
         {--headless : Запустить Chromium без окна}';
 
-    protected $description = 'Импортирует регионы и города Avito в avito_locations';
+    protected $description = 'Импортирует список городов Avito со страницы /regions в avito_locations';
 
     public function handle(): int
     {
@@ -33,27 +28,13 @@ class ImportLocations extends Command
             return self::FAILURE;
         }
 
-        $queries = array_values(array_filter(array_map('strval', (array) $this->option('query'))));
         $args = [
             'xvfb-run',
             '-a',
             'python3',
             base_path('scripts/avito_locations.py'),
-            '--location-id',
-            (string) $this->option('location-id'),
-            '--limit',
-            (string) $this->option('limit'),
-            '--max-queries',
-            (string) $this->option('max-queries'),
+            '--from-regions',
         ];
-        if ($this->option('discover-regions') || $queries === []) {
-            $args[] = '--discover-regions';
-        } else {
-            foreach ($queries as $query) {
-                $args[] = '--query';
-                $args[] = $query;
-            }
-        }
         if ($this->option('headless')) {
             $args[] = '--headless';
         }
@@ -64,75 +45,45 @@ class ImportLocations extends Command
         if (! is_array($result) || ! ($result['ok'] ?? false)) {
             $message = is_array($result) && is_string($result['message'] ?? null)
                 ? $result['message']
-                : 'Не удалось получить список локаций Avito (код '.$process->getExitCode().').';
+                : 'Не удалось получить список городов Avito (код '.$process->getExitCode().').';
             $this->error($message);
 
             return self::FAILURE;
         }
 
         $locations = is_array($result['locations'] ?? null) ? $result['locations'] : [];
-        if ($locations === []) {
-            $this->error('Список локаций пуст.');
-
-            return self::FAILURE;
-        }
-
-        $byId = [];
+        $rows = [];
+        $now = now();
         foreach ($locations as $location) {
-            $id = $location['avito_location_id'] ?? null;
-            if (! is_int($id) || $id < 1 || ! isset($location['name'])) {
+            $slug = trim((string) ($location['slug'] ?? ''));
+            $name = trim((string) ($location['name'] ?? ''));
+            if ($slug === '' || $name === '') {
                 continue;
             }
-            $byId[$id] = $location;
-        }
-        if ($byId === []) {
-            $this->error('В ответе нет корректных локаций.');
-
-            return self::FAILURE;
-        }
-
-        $depths = [];
-        $resolveDepth = function (int $id, array $stack = []) use (&$resolveDepth, &$depths, $byId): int {
-            if (isset($depths[$id])) {
-                return $depths[$id];
-            }
-            if (isset($stack[$id])) {
-                return 0;
-            }
-            $parentId = $byId[$id]['parent_avito_location_id'] ?? null;
-            if (! is_int($parentId) || $parentId === $id || ! isset($byId[$parentId])) {
-                return $depths[$id] = 0;
-            }
-            $stack[$id] = true;
-
-            return $depths[$id] = $resolveDepth($parentId, $stack) + 1;
-        };
-
-        $now = now();
-        $rows = [];
-        foreach ($byId as $id => $location) {
             $rows[] = [
-                'avito_location_id' => $id,
-                'parent_avito_location_id' => $location['parent_avito_location_id'] ?? null,
-                'name' => (string) $location['name'],
-                'depth' => $resolveDepth($id),
+                'slug' => $slug,
+                'name' => $name,
                 'is_active' => true,
+                'depth' => 0,
                 'created_at' => $now,
                 'updated_at' => $now,
             ];
         }
+        if ($rows === []) {
+            $this->error('Список городов пуст.');
 
-        DB::connection('avito')->table('avito_locations')->upsert(
-            $rows,
-            ['avito_location_id'],
-            ['parent_avito_location_id', 'name', 'depth', 'is_active', 'updated_at']
-        );
+            return self::FAILURE;
+        }
 
-        $this->info(sprintf(
-            'Импортировано локаций: %d (запросов: %d).',
-            count($rows),
-            (int) ($result['queries'] ?? 0)
-        ));
+        foreach (array_chunk($rows, 500) as $chunk) {
+            DB::connection('avito')->table('avito_locations')->upsert(
+                $chunk,
+                ['slug'],
+                ['name', 'is_active', 'updated_at']
+            );
+        }
+
+        $this->info('Импортировано городов: '.count($rows).'.');
 
         return self::SUCCESS;
     }

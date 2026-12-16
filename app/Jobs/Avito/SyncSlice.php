@@ -118,7 +118,7 @@ class SyncSlice implements ShouldQueue
                     Log::info('Avito slice unchanged', ['slice' => $this->sliceId]);
                     return;
                 }
-                $delta = max(0, $counts['total_count'] - $oldTotal);
+                $delta = max(0, $counts['count'] - $oldMain);
                 $this->maxPage = $delta > 0 ? min($lastPage, (int) ceil($delta / AvitoApi::PAGE_SIZE) + 1) : 1;
                 if ($this->maxPage > 1) {
                     self::dispatch($this->sliceId, 'refresh', 2, $this->maxPage)->onConnection('avito');
