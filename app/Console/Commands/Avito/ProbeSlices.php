@@ -3,6 +3,7 @@
 namespace App\Console\Commands\Avito;
 
 use App\Services\Avito\AvitoApi;
+use App\Services\Avito\ClientKeyManager;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -21,11 +22,12 @@ class ProbeSlices extends Command
         {--wait-seconds=120 : Пауза, если все шлюзы вернули 429}
         {--cycles=5 : Сколько циклов ожидания при 429}
         {--timeout-seconds=12 : Таймаут одного запроса к шлюзу}
-        {--gateway-cooldown=120 : Сколько секунд не использовать проблемный шлюз}';
+        {--gateway-cooldown=120 : Сколько секунд не использовать проблемный шлюз}
+        {--fresh-key : Заново добыть ключ перед серией запросов}';
 
     protected $description = 'Запрашивает только первую страницу API по срезам и сохраняет count/totalCount без записи вакансий';
 
-    public function handle(AvitoApi $api): int
+    public function handle(AvitoApi $api, ClientKeyManager $keys): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
         $category = filter_var($this->option('category'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
@@ -70,6 +72,15 @@ class ProbeSlices extends Command
             $this->error('Нет разрешённых локаций для проверки.');
 
             return self::FAILURE;
+        }
+
+        if ($this->option('fresh-key') || config('avito.client_keys.check_per_batch', true)) {
+            $key = $keys->prepareForBatch((bool) $this->option('fresh-key') || (bool) config('avito.client_keys.refresh_per_batch', false));
+            if ($key === null) {
+                $this->error('Не удалось получить ключ мобильного API Avito.');
+
+                return self::FAILURE;
+            }
         }
 
         $gateways = array_values(array_filter(array_map('strval', (array) $this->option('gateway'))));
@@ -153,6 +164,7 @@ class ProbeSlices extends Command
                             microtime(true) - $attemptStarted,
                             $gatewayCooldown
                         ));
+
                         continue;
                     }
                     $status = (int) $candidate['status'];

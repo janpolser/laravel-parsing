@@ -3,6 +3,7 @@
 namespace App\Jobs\Avito;
 
 use App\Services\Avito\AvitoApi;
+use App\Services\Avito\ClientKeyManager;
 use App\Services\Avito\RequestGuard;
 use App\Services\Avito\VacancyStorage;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -24,7 +25,7 @@ class SyncSlice implements ShouldQueue
         public int $maxPage = 0,
     ) {}
 
-    public function handle(RequestGuard $guard, AvitoApi $api, VacancyStorage $storage): void
+    public function handle(RequestGuard $guard, AvitoApi $api, VacancyStorage $storage, ClientKeyManager $keys): void
     {
         $db = DB::connection('avito');
         $slice = $db->table('avito_collection_slices')->where('id', $this->sliceId)->first();
@@ -33,6 +34,15 @@ class SyncSlice implements ShouldQueue
         }
         if (! in_array($this->mode, ['bootstrap', 'refresh'], true)) {
             throw new RuntimeException('Неизвестный режим среза Avito.');
+        }
+
+        // Первая страница открывает серию запросов среза: ключ перепроверяем
+        // один раз, дальше страницы переиспользуют его из кэша.
+        if ($this->page === 1 && config('avito.client_keys.check_per_batch', true)) {
+            $key = $keys->prepareForBatch((bool) config('avito.client_keys.refresh_per_batch', false));
+            if ($key === null) {
+                throw new RuntimeException('Не удалось получить ключ мобильного API Avito.');
+            }
         }
 
         $guard->withPermit(function (callable $record) use ($db, $slice, $api, $storage) {
@@ -116,6 +126,7 @@ class SyncSlice implements ShouldQueue
                 ]);
                 if (! $changed) {
                     Log::info('Avito slice unchanged', ['slice' => $this->sliceId]);
+
                     return;
                 }
                 $delta = max(0, $counts['count'] - $oldMain);

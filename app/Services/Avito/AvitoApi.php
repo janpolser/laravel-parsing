@@ -3,32 +3,42 @@
 namespace App\Services\Avito;
 
 use Carbon\CarbonImmutable;
-use InvalidArgumentException;
 use Illuminate\Support\Facades\Http;
 
 class AvitoApi
 {
     public const PAGE_SIZE = 35;
 
-    public function __construct(private SearchUrl $searchUrl)
-    {
-    }
+    public function __construct(
+        private SearchUrl $searchUrl,
+        private ClientKeyManager $keys,
+        private ProxyPool $proxies,
+    ) {}
 
     public function fetch(int $locationId, int $page, int $categoryId = 111, ?string $query = null, ?string $proxy = null, int $timeout = 30): array
     {
-        $url = $this->searchUrl->build($page, $locationId, $categoryId, $query);
+        $key = $this->keys->currentKey();
+        $version = $this->keys->currentVersion();
+        $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $key, $version);
         $options = ['allow_redirects' => false];
         $proxy = $proxy ?? $this->proxy();
         if ($proxy !== null) {
             $this->assertProxy($proxy);
             $options['proxy'] = $proxy;
         }
-        $response = Http::accept('application/json')
-            ->timeout($timeout)
-            ->connectTimeout(min(10, $timeout))
-            ->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'])
-            ->withOptions($options)
-            ->get($url);
+        $response = $this->send($url, $options, $timeout);
+
+        // Ключ мог отозвать Авито: один раз меняем его и повторяем запрос.
+        if ($key !== null && $response->status() === 403 && $this->isUnknownKey($response)) {
+            $this->keys->markRejected($key);
+            $fresh = $this->keys->nextKeyExcluding($key);
+
+            if ($fresh !== null) {
+                $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $fresh->key, $fresh->api_version);
+                $response = $this->send($url, $options, $timeout);
+            }
+        }
+
         $data = $response->json();
         $result = is_array($data) && is_array($data['result'] ?? null) ? $data['result'] : null;
 
@@ -114,38 +124,39 @@ class AvitoApi
 
     public function proxies(): array
     {
-        $raw = trim((string) getenv('AVITO_GATEWAY_URLS'));
-        if ($raw === '') {
-            $raw = trim((string) getenv('SCRAPER_PROXY_URLS'));
-        }
-        if ($raw === '') {
-            $single = trim((string) getenv('AVITO_GATEWAY_URL'));
-            $raw = $single;
-        }
-        $result = [];
-        foreach (preg_split('/[,\n]/', $raw) ?: [] as $entry) {
-            $entry = trim($entry);
-            if ($entry === '' || in_array($entry, $result, true)) {
-                continue;
-            }
-            $this->assertProxy($entry);
-            $result[] = $entry;
-        }
-
-        return $result;
+        return $this->proxies->all();
     }
 
     private function proxy(): ?string
     {
-        return $this->proxies()[0] ?? null;
+        return $this->proxies->first();
     }
 
     private function assertProxy(string $proxy): void
     {
-        $parts = parse_url($proxy);
-        if (! is_array($parts) || ! in_array($parts['scheme'] ?? '', ['http', 'https', 'socks5', 'socks5h'], true)
-            || empty($parts['host']) || empty($parts['port'])) {
-            throw new InvalidArgumentException('Некорректный адрес шлюза Avito.');
+        $this->proxies->assert($proxy);
+    }
+
+    private function send(string $url, array $options, int $timeout): \Illuminate\Http\Client\Response
+    {
+        return Http::accept('application/json')
+            ->timeout($timeout)
+            ->connectTimeout(min(10, $timeout))
+            ->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'])
+            ->withOptions($options)
+            ->get($url);
+    }
+
+    private function isUnknownKey(\Illuminate\Http\Client\Response $response): bool
+    {
+        $body = $response->body();
+
+        if (str_contains($body, 'Неизвестный ключ')) {
+            return true;
         }
+
+        $json = $response->json();
+
+        return is_array($json) && str_contains((string) ($json['error']['message'] ?? ''), 'Неизвестный ключ');
     }
 }

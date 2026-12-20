@@ -26,6 +26,7 @@ function createAvitoTestSchema(): void
         '2026_12_15_000002_create_avito_categories_table.php',
         '2026_12_15_000003_create_avito_probe_results_table.php',
         '2026_12_15_000000_create_avito_queue_tables.php',
+        '2026_12_18_000000_create_avito_client_keys_table.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
         $migration->up();

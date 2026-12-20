@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands\Avito;
 
+use App\Services\Avito\ClientKeyManager;
 use App\Services\Avito\RequestGuard;
 use App\Services\Avito\SearchUrl;
 use App\Services\Avito\VacancyStorage;
@@ -11,11 +12,11 @@ use Illuminate\Support\Facades\Schema;
 
 class CollectSample extends Command
 {
-    protected $signature = 'avito:collect-sample {--limit=10 : Максимум вакансий, не более 20} {--page= : Номер страницы} {--location= : ID региона Avito}';
+    protected $signature = 'avito:collect-sample {--limit=10 : Максимум вакансий, не более 20} {--page= : Номер страницы} {--location= : ID региона Avito} {--fresh-key : Заново добыть ключ перед запросом}';
 
     protected $description = 'Пробный сбор одной страницы вакансий Avito';
 
-    public function handle(VacancyStorage $storage, RequestGuard $guard): int
+    public function handle(VacancyStorage $storage, RequestGuard $guard, ClientKeyManager $keys): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT);
         if ($limit === false || $limit < 1 || $limit > 20) {
@@ -32,10 +33,24 @@ class CollectSample extends Command
                 return self::INVALID;
             }
         }
+        if ($this->option('fresh-key') || config('avito.client_keys.check_per_batch', true)) {
+            $key = $keys->prepareForBatch((bool) $this->option('fresh-key') || (bool) config('avito.client_keys.refresh_per_batch', false));
+            if ($key === null) {
+                $this->error('Не удалось получить ключ мобильного API Avito.');
+
+                return self::FAILURE;
+            }
+        }
+
         try {
+            $current = $keys->current();
             $url = app(SearchUrl::class)->build(
                 $this->option('page') === null ? null : (int) $this->option('page'),
                 $this->option('location') === null ? null : (int) $this->option('location'),
+                null,
+                null,
+                $current?->key,
+                $current?->api_version,
             );
         } catch (\InvalidArgumentException $exception) {
             $this->error($exception->getMessage());

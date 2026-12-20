@@ -244,3 +244,10 @@ Schedule::command('avito:refresh')
     ->timezone('Europe/Moscow')
     ->appendOutputTo('/proc/1/fd/1')
     ->withoutOverlapping();
+
+// Ключ мобильного API живёт до обновления приложения: проверяем ежедневно.
+Schedule::command('avito:client-key refresh')
+    ->dailyAt('04:10')
+    ->timezone('Europe/Moscow')
+    ->appendOutputTo('/proc/1/fd/1')
+    ->withoutOverlapping(180);

@@ -6,7 +6,7 @@ use InvalidArgumentException;
 
 class SearchUrl
 {
-    public function build(?int $page = null, ?int $location = null, ?int $category = null, ?string $query = null): string
+    public function build(?int $page = null, ?int $location = null, ?int $category = null, ?string $query = null, ?string $key = null, ?int $apiVersion = null): string
     {
         $legacy = (string) config('avito.search_url', '');
         if ($legacy !== '') {
@@ -19,9 +19,9 @@ class SearchUrl
             parse_str($parts['query'] ?? '', $params);
             $params += ['page' => config('avito.page', 1), 'locationId' => config('avito.location_id', 648760)];
         } else {
-            $key = (string) config('avito.api_key', '');
+            $key ??= (string) config('avito.api_key', '');
             if ($key === '') {
-                throw new InvalidArgumentException('Настройте AVITO_APP_API_KEY.');
+                throw new InvalidArgumentException('Настройте AVITO_APP_API_KEY или avito:client-key refresh.');
             }
             $params = [
                 'key' => $key,
@@ -54,6 +54,6 @@ class SearchUrl
             }
         }
 
-        return 'https://app.avito.ru/api/11/items?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+        return 'https://app.avito.ru/api/'.max(1, $apiVersion ?? (int) config('avito.api_version', 11)).'/items?'.http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 }
