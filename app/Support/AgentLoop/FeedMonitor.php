@@ -22,6 +22,7 @@ final class FeedMonitor
         int $code,
         string $output,
         array $previous,
+        ?IncidentCapture $capture = null,
     ): void {
         $archive = null;
         $bytes = null;
@@ -53,8 +54,13 @@ final class FeedMonitor
             'archive_bytes' => $bytes,
         ];
 
-        if ($this->history->record($run) && $status !== 'ok') {
-            Log::warning('Scheduled feed incident', $run);
+        $first = $this->history->record($run);
+        try {
+            $capture?->complete($run, $this->history);
+        } finally {
+            if ($first && $status !== 'ok') {
+                Log::warning('Scheduled feed incident', $run);
+            }
         }
     }
 }

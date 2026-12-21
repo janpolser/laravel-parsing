@@ -87,3 +87,16 @@ test('a repeated failure after recovery is visible without sending the same aler
         ->and($history->latestBySource()['wb']['status'])->toBe('failed')
         ->and($history->recent())->toHaveCount(2);
 });
+
+test('a failed handoff rolls back the reservation and a successful one is not repeated', function () {
+    $history = new RunHistory;
+    expect(fn () => $history->publishOnce('wb', 'slot', fn () => throw new RuntimeException('failed')))
+        ->toThrow(RuntimeException::class, 'failed');
+    $sent = 0;
+    $publish = function () use (&$sent) {
+        $sent++;
+    };
+    $history->publishOnce('wb', 'slot', $publish);
+    (new RunHistory)->publishOnce('wb', 'slot', $publish);
+    expect($sent)->toBe(1);
+});

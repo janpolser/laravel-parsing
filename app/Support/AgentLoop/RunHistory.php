@@ -25,6 +25,25 @@ final class RunHistory
         return $statement->fetchColumn() === 1;
     }
 
+    /** Reserve only a real, publishable sample. A failure to write it must be retryable. */
+    public function publishOnce(string $source, string $slot, callable $publish): void
+    {
+        $database = $this->database();
+        $database->exec('CREATE TABLE IF NOT EXISTS submissions (source TEXT, slot TEXT, PRIMARY KEY (source, slot))');
+        $database->beginTransaction();
+        try {
+            $insert = $database->prepare('INSERT OR IGNORE INTO submissions (source, slot) VALUES (?, ?)');
+            $insert->execute([$source, $slot]);
+            if ($insert->rowCount() === 1) {
+                $publish();
+            }
+            $database->commit();
+        } catch (\Throwable $e) {
+            $database->rollBack();
+            throw $e;
+        }
+    }
+
     public function recent(int $limit = 20): array
     {
         $statement = $this->database()->prepare(<<<'SQL'

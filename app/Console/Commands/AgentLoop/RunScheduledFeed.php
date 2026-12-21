@@ -3,6 +3,7 @@
 namespace App\Console\Commands\AgentLoop;
 
 use App\Support\AgentLoop\FeedMonitor;
+use App\Support\AgentLoop\IncidentCapture;
 use App\Support\AgentLoop\ScheduledFeeds;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Process;
@@ -38,6 +39,7 @@ class RunScheduledFeed extends Command
         }
         $steps[] = ['archive', 'xml:tar '.$source];
 
+        $capture = IncidentCapture::start($source);
         $previous = [];
         foreach ($steps as [$stage, $command]) {
             if ($stage === 'archive') {
@@ -47,13 +49,15 @@ class RunScheduledFeed extends Command
             $tail = '';
             try {
                 // Keep parser memory, HTTP pacing and console events isolated per command.
-                $result = Process::path(base_path())->forever()->quietly()->run(
-                    [PHP_BINARY, base_path('artisan'), ...explode(' ', $command)],
-                    function (string $type, string $chunk) use (&$tail) {
-                        $this->output->write($chunk, false, OutputInterface::OUTPUT_RAW);
-                        $tail = substr($tail.$chunk, -16384);
-                    },
-                );
+                $result = Process::path(base_path())
+                    ->env(['AGENT_LOOP_CAPTURE' => $stage === 'collect' && $capture ? $capture->id : false])
+                    ->forever()->quietly()->run(
+                        [PHP_BINARY, base_path('artisan'), ...explode(' ', $command)],
+                        function (string $type, string $chunk) use (&$tail) {
+                            $this->output->write($chunk, false, OutputInterface::OUTPUT_RAW);
+                            $tail = substr($tail.$chunk, -16384);
+                        },
+                    );
                 $code = $result->exitCode() ?? self::FAILURE;
             } catch (Throwable $e) {
                 $code = self::FAILURE;
@@ -69,9 +73,11 @@ class RunScheduledFeed extends Command
 
         // Runs inside the scheduled process, including for runInBackground and the external runner.
         try {
-            $monitor->finished($source, $feed['cron'], $startedAt, $stage, $code, $tail, $previous);
+            $monitor->finished($source, $feed['cron'], $startedAt, $stage, $code, $tail, $previous, $capture);
         } catch (Throwable $e) {
             $this->warn('Не удалось записать результат мониторинга '.$source.' ('.$e::class.').');
+        } finally {
+            $capture?->discard();
         }
 
         return $code;

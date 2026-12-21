@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Support\AgentLoop\IncidentCapture;
 use App\Support\FeedRequestPacer;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
@@ -26,6 +27,8 @@ class AppServiceProvider extends ServiceProvider
     {
         if ($this->app->runningInConsole()) {
             ini_set('memory_limit', env('CONSOLE_MEMORY_LIMIT', '512M'));
+
+            IncidentCapture::listen();
 
             $pacer = $this->app->make(FeedRequestPacer::class);
             Event::listen(CommandStarting::class, static fn (CommandStarting $event) => $pacer->enter($event->command));
