@@ -21,6 +21,27 @@ ROOT = checkout.ROOT
 LIMITS = json.loads((ROOT / "agent-loop/config/loop.json").read_text())
 
 
+class Export(unittest.TestCase):
+    def test_schedule_manifest_is_exported_only_when_present_in_the_base_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            subprocess.run(["git", "clone", "-q", "--no-checkout", "--no-local", str(ROOT), str(repo)], check=True)
+            (repo / "vendor").mkdir()
+            (root / "incident.json").write_text("{}")
+            (root / "replay.php").write_text("<?php")
+            manifest = "agent-loop/config/sources.json"
+            checkout.git(repo, "read-tree", "HEAD")
+            checkout.git(repo, "update-index", "--force-remove", manifest)
+            old = checkout.git(repo, "write-tree").decode().strip()
+            for base, present in (("HEAD", True), (old, False)):
+                dest = root / base
+                files = checkout.export(repo, base, dest, root, "wb")
+                self.assertEqual(set(files), set(PILOTS["wb"]))
+                self.assertEqual((dest / manifest).exists(), present)
+                self.assertFalse((dest / "agent-loop/bin/worker.py").exists())
+
+
 class Inbox(unittest.TestCase):
     def test_bad_and_cancelled_jobs_do_not_block_the_next_source(self):
         with tempfile.TemporaryDirectory() as tmp:

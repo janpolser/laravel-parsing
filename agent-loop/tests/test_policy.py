@@ -90,22 +90,28 @@ class WorkspaceTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.parser, self.suite = policy.PILOTS["wb"]
         self.original = {
-            self.parser: b"<?php\nreturn $data['items'];\n",
+            self.parser: b"<?php\nreturn $data['items'] ?? null;\n",
             self.suite: b"<?php\n// Existing tests\n",
         }
         for name, content in self.original.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_bytes(content)
-        self.patch = b"<?php\nreturn $data['items'] ?? $data['vacancies'];\n"
+        self.patch = b"<?php\nreturn $data['items'] ?? $data['vacancies'] ?? null;\n"
         self.test = b"<?php\nHttp::preventStrayRequests();\nHttp::fake([]);\n"
         (self.root / self.parser).write_bytes(self.patch)
         (self.root / policy.REGRESSION).write_bytes(self.test)
 
     def validate(self):
-        return policy.validate_edits(self.root, "wb", self.original)
+        event = policy.incident(Path(__file__).resolve().parents[1] / "examples/wb.json")
+        return policy.validate_edits(self.root, "wb", self.original, event)
 
     def test_only_parser_and_new_offline_test_are_returned(self):
         self.assertEqual(self.validate(), {self.parser: self.patch, policy.REGRESSION: self.test})
+
+    def test_rejects_a_different_known_alias_from_the_one_reported(self):
+        (self.root / self.parser).write_bytes(self.patch.replace(b"vacancies", b"jobs"))
+        with self.assertRaises(ValueError):
+            self.validate()
 
     def test_rejects_links_even_at_allowed_paths(self):
         path = self.root / policy.REGRESSION
@@ -140,6 +146,75 @@ class WorkspaceTest(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises(ValueError):
                 (self.root / policy.REGRESSION).write_bytes(b"<?php\n" + code + b"\n")
                 self.validate()
+
+
+class ParserScopeTest(unittest.TestCase):
+    def test_wb_preserves_all_existing_guards_and_requires_a_typed_range(self):
+        old = r"""            $resp = $this->fetchVacancyPage($limit, $offset);
+            $range = is_array($data) ? ($data['range'] ?? null) : null;
+            $items = is_array($data) ? ($data['items'] ?? null) : null;
+            if (!is_array($range) || !is_array($items) || !array_is_list($items)
+                || !is_int($range['offset']) || $range['offset'] !== $offset) {
+                throw new \RuntimeException('Invalid response');
+            }
+            if (! FeedCountTolerance::allows($initialTotal, $range['count'])) {
+                throw new \RuntimeException('Invalid total');
+            }
+"""
+        block = """            if (is_array($range)) {
+                $range['count'] ??= $range['total'] ?? null;
+                $range['offset'] ??= $range['start'] ?? null;
+            }
+
+"""
+        anchor = "            if (!is_array($range)"
+        patch = (old.replace("$data['range']", "$data['range'] ?? $data['pagination']")
+                    .replace("$data['items']", "$data['items'] ?? $data['vacancies']")
+                    .replace(anchor, block + anchor))
+        policy._check_parser("wb", old, patch, wb())
+        for change in [
+            patch.replace("if (is_array($range)) {", "if (true) {"),
+            patch.replace("$range['total']", "$range['totalCount']"),
+            patch.replace(" || !array_is_list($items)", ""),
+            patch.replace(" !== $offset", " < $offset"),
+            patch.replace("                throw new \\RuntimeException('Invalid total');\n", ""),
+            patch.replace("fetchVacancyPage($limit", "fetchVacancyPage(1000"),
+            patch.replace(block, ""),
+        ]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy._check_parser("wb", old, change, wb())
+
+    def test_perekrestok_maps_fields_once_after_validation_and_keeps_request_limits(self):
+        old = r"""        $response = Http::acceptJson()->timeout(30)->connectTimeout(10)
+            ->retry(3, 500, throw: false)
+            ->get(self::LIST_URL . '?' . $query);
+        $payload = $response->json();
+        if (!is_array($payload)) {
+            throw new \RuntimeException('Invalid JSON');
+        }
+
+        return $payload;
+"""
+        block = """        $payload['items'] ??= $payload['results'] ?? null;
+        $payload['limit'] ??= $payload['pageSize'] ?? null;
+        $payload['page'] ??= $payload['currentPage'] ?? null;
+        $payload['totalPages'] ??= $payload['pageCount'] ?? null;
+        $payload['total'] ??= $payload['totalCount'] ?? null;
+
+"""
+        patch = old.replace("        return $payload;", block + "        return $payload;")
+        policy._check_parser("perekrestok", old, patch, perekrestok())
+        for change in [
+            patch.replace("->timeout(30)", ""),
+            patch.replace("            ->retry(3, 500, throw: false)\n", ""),
+            patch.replace("        if (!is_array($payload))", "        if (false)"),
+            patch.replace("??= $payload['pageSize']", "= $payload['pageSize']"),
+            patch.replace("$payload['totalCount']", "$payload['pageCount']"),
+            patch.replace(block, block + block),
+            block + old,
+        ]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy._check_parser("perekrestok", old, change, perekrestok())
 
 
 if __name__ == "__main__":

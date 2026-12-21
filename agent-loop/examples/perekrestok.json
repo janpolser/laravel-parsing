@@ -1,0 +1,25 @@
+{
+    "source": "perekrestok",
+    "scheduled_for": "2026-12-21T07:00:00+03:00",
+    "missing": [
+        "items",
+        "page",
+        "limit",
+        "total",
+        "totalPages"
+    ],
+    "sample": {
+        "results": [
+            {
+                "id": "test-1",
+                "name": "Тестовая вакансия",
+                "description": "Тестовое описание",
+                "address": "Тестовый город"
+            }
+        ],
+        "currentPage": 1,
+        "pageSize": 100,
+        "totalCount": 1,
+        "pageCount": 1
+    }
+}

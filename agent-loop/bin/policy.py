@@ -30,19 +30,24 @@ def incident(path: Path) -> dict:
             or (slot.hour, slot.minute, slot.second, slot.microsecond) != (7, 0, 0, 0)):
         raise ValueError("Invalid scheduled slot")
 
+    _renamed_fields(data)
+    return data
+
+
+def _renamed_fields(data: dict) -> dict[str, str]:
     # Rebuild from constants independently of the untrusted inbox. No free text
     # or unrecognized keys are ever forwarded to the model.
-    wb = source == "wb"
+    wb = data["source"] == "wb"
     sample = data["sample"]
     fields = sample["data"] if wb else sample
-    missing = []
+    missing = {}
 
     def choose(mapping, primary, *alternatives, prefix=""):
         matches = [key for key in (primary, *alternatives) if key in mapping]
         if len(matches) != 1:
             raise ValueError("Ambiguous shape")
         if matches[0] != primary:
-            missing.append(prefix + primary)
+            missing[prefix + primary] = matches[0]
         return matches[0]
 
     items = choose(fields, "items", "vacancies", "results", "jobs", "list", prefix="data." if wb else "")
@@ -63,9 +68,9 @@ def incident(path: Path) -> dict:
             choose(fields, "total", "totalCount"): 1,
             choose(fields, "totalPages", "pageCount"): 1,
         }
-    if not missing or data["missing"] != missing or json.dumps(sample, sort_keys=True) != json.dumps(expected, sort_keys=True):
+    if not missing or data["missing"] != list(missing) or json.dumps(sample, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("Only synthetic contract changes are permitted")
-    return data
+    return missing
 
 
 FORBIDDEN = re.compile(
@@ -78,7 +83,50 @@ FORBIDDEN = re.compile(
 )
 
 
-def validate_edits(folder: Path, source: str, original: dict[str, bytes]) -> dict[str, bytes]:
+def _check_parser(source: str, old: str, new: str, data: dict):
+    """Reconstruct the only permitted changes, preserving all other bytes."""
+    if data["source"] != source:
+        raise ValueError("Incident source mismatch")
+
+    wb = source == "wb"
+    assignments = []
+    for path, alias in _renamed_fields(data).items():
+        key = path.split(".")[-1]
+        if path in ("data.items", "data.range"):
+            read = f"$data['{key}'] ?? null"
+            if old.count(read) != 1:
+                raise ValueError("Unexpected list decoder")
+            old = old.replace(read, f"$data['{key}'] ?? $data['{alias}'] ?? null")
+        else:
+            indent, target = (16, "$range") if wb else (8, "$payload")
+            assignments.append(" " * indent + f"{target}['{key}'] ??= {target}['{alias}'] ?? null;")
+
+    if not assignments:
+        if new != old:
+            raise ValueError("Only the reported field fallbacks may change")
+        return
+
+    # The WB range is untrusted until guarded. Perekrestok already checks
+    # is_array($payload) immediately before the single return in fetchPage().
+    anchor = ("            if (!is_array($range) || !is_array($items) || !array_is_list($items)\n"
+              if wb else "        return $payload;\n")
+    prefix, _, suffix = old.partition(anchor)
+    tail = anchor + suffix
+    if old.count(anchor) != 1 or not new.startswith(prefix) or not new.endswith(tail):
+        raise ValueError("Unexpected changes outside the response decoder")
+    block = new[len(prefix):-len(tail)]
+    lines = [line for line in block.split("\n") if line]
+    if not block.endswith("\n"):
+        raise ValueError("Expected complete fallback statements")
+    if wb:
+        if lines[:1] != ["            if (is_array($range)) {"] or lines[-1:] != ["            }"]:
+            raise ValueError("The range decoder requires an array guard")
+        lines = lines[1:-1]
+    if sorted(lines) != sorted(assignments):
+        raise ValueError("Expected only the reported field assignments")
+
+
+def validate_edits(folder: Path, source: str, original: dict[str, bytes], data: dict) -> dict[str, bytes]:
     parser, test = PILOTS[source]
     allowed = {parser, test, REGRESSION}
     directories = {p.as_posix() for file in allowed for p in Path(file).parents}
@@ -106,5 +154,7 @@ def validate_edits(folder: Path, source: str, original: dict[str, bytes]) -> dic
             raise ValueError("Diff exceeds the allowed scope")
         if rel == parser and re.search(r"https?://|->(?:get|post|send|retry|timeout)\s*\(", additions, re.I):
             raise ValueError("Network changes are forbidden")
+        if rel == parser:
+            _check_parser(source, old.decode(), new.decode(), data)
         changes[rel] = new
     return changes

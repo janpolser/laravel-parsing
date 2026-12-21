@@ -28,8 +28,11 @@ def git(repo, *args, data=None, index=None):
 def export(repo: Path, base: str, dest: Path, inputs: Path, source: str):
     """Export tracked code only. Never share .git, storage, caches or production env."""
     parser, suite = PILOTS[source]
+    # Deployments predating the completion hook have no feed schedule manifest.
+    manifest = "agent-loop/config/sources.json"
+    optional = [manifest] if git(repo, "ls-tree", base, "--", manifest) else []
     archive = git(repo, "archive", base, "app", "bootstrap", "config", "routes", "artisan",
-                  "agent-loop/config/sources.json", "composer.json", "phpunit.xml", "pint.json",
+                  *optional, "composer.json", "phpunit.xml", "pint.json",
                   "tests/Pest.php", "tests/TestCase.php", suite)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         for member in tar:

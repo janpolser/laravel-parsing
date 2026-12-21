@@ -130,7 +130,7 @@ def process(home, job, check_only, limits):
                 raise RuntimeError("Incident changed during replay")
             generate(run, home, edit, inputs, limits, key)
             phase = "Проверка области изменений"
-            changes = validate_edits(edit, source, original)
+            changes = validate_edits(edit, source, original, data)
             phase = "Проверка тестов, синтаксиса и стиля"
             validate(checkout, source, changes, log)
             phase = "Создание локальной ветки"

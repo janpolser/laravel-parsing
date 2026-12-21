@@ -15,8 +15,20 @@ Http::preventStrayRequests() and Http::fake() with minimal synthetic examples.
 Exercise the real command and assert the resulting vacancy data. The test must
 fail on the original code and pass after the change. It must not depend on the
 incident files or on helpers from another test file. Preserve the previous API
-format, verifying key types before fallback, completeness checks, pagination safeguards, existing request limits,
-protection stops and last good feed. Keep each diff under 160 changed lines
+format, type and completeness checks, pagination safeguards, request limits,
+protection stops and last good feed.
+
+Only add fallbacks for missing keys using the exact aliases in the sample.
+Keep all other parser lines unchanged. Use single quotes and the existing indentation.
+- WB: extend the existing expression, e.g. $data['items'] ?? $data['vacancies'] ?? null
+  or $data['range'] ?? $data['pagination'] ?? null. For renamed count or offset
+  insert a single if (is_array($range)) { ... } block immediately before the
+  original range/items check, one assignment per line inside the block, e.g.
+  $range['count'] ??= $range['total'] ?? null;
+- Perekrestok: insert one assignment per missing key immediately before
+  return $payload; in fetchPage, e.g. $payload['items'] ??= $payload['jobs'] ?? null;
+
+Keep each diff under 160 changed lines
 and 12,000 added characters. Use UTF-8 PHP with a trailing newline. Do not copy
 the replay's configuration or file-loading setup. Avoid environment access,
 raw filesystem calls, process execution and test skips. Use Laravel test
