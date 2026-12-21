@@ -1,0 +1,79 @@
+{
+    "magnit": {
+        "command": "magnit:collect-vacancy-magnit",
+        "cron": "0 7 * * 2"
+    },
+    "yandex": {
+        "command": "yandex:vacancy-yandex",
+        "cron": "0 7 * * 3"
+    },
+    "5ka": {
+        "command": "pyaterochka:vacancy-5ka",
+        "cron": "0 7 * * 1"
+    },
+    "perekrestok": {
+        "command": "perekrestok:collect-vacancies",
+        "cron": "0 7 * * 1"
+    },
+    "krasnoeibeloe": {
+        "command": "krasnoeibeloe:collect-vacancies",
+        "cron": "0 7 * * 0",
+        "background": true
+    },
+    "rzhd": {
+        "command": "rzhd:collect-vacancies",
+        "cron": "0 7 * * 4"
+    },
+    "wb": {
+        "command": "wb:collect-wb-vacancies",
+        "cron": "0 7 * * 6",
+        "generate": [
+            "wb:generate-courier-vacancies",
+            "wb:generate-driver-ce-vacancies",
+            "wb:generate-driver-b-vacancies",
+            "wb:generate-storage-vacancies"
+        ]
+    },
+    "ozon": {
+        "command": "ozon:collect-vacancies",
+        "cron": "0 7 * * 6"
+    },
+    "lenta": {
+        "command": "lenta:collect-vacancies",
+        "cron": "0 7 * * 4"
+    },
+    "monetka": {
+        "command": "monetka:collect-vacancies",
+        "cron": "0 7 * * 5"
+    },
+    "dixy": {
+        "command": "dixy:collect-vacancies",
+        "cron": "0 7 * * 2"
+    },
+    "monetka-pekarni": {
+        "command": "monetka:collect-vacancies --section=pekarni",
+        "cron": "0 7 * * 5"
+    },
+    "vkusvill": {
+        "command": "vkusvill:collect-vacancies",
+        "cron": "0 7 * * 0"
+    },
+    "vkusvill-all": {
+        "command": "vkusvill:collect-vacancies --section=all",
+        "cron": "0 7 * * 0"
+    },
+    "kuper": {
+        "command": "kuper:collect-vacancies",
+        "cron": "0 7 * * 0"
+    },
+    "hirehi": {
+        "command": "hirehi:parse-vacancies",
+        "cron": "0 4 * * 3",
+        "background": true
+    },
+    "gossluzhba": {
+        "command": "gossluzhba:collect-vacancies --details-limit=0 --sleep-ms=1500 --refresh-days=30 --without-tls-verify",
+        "cron": "0 7 * * 5",
+        "external_command": "gossluzhba:collect-vacancies --details-limit=0 --refresh-days=30 --without-tls-verify"
+    }
+}
