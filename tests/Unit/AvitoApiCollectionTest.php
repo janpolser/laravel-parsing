@@ -2,6 +2,7 @@
 
 use App\Jobs\Avito\SyncSlice;
 use App\Services\Avito\AvitoApi;
+use App\Services\Avito\ClientKeyManager;
 use App\Services\Avito\RequestGuard;
 use App\Services\Avito\VacancyStorage;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +38,7 @@ function createAvitoTestSchema(): void
         'avito.context' => 'test-context',
         'avito.location_id' => 621540,
         'avito.page' => 1,
+        'avito.mobile_api.validation_delay_ms' => 0,
     ]);
     putenv('AVITO_GATEWAY_URL=');
     putenv('SCRAPER_PROXY_URLS=');
@@ -143,7 +145,7 @@ test('bootstrap slice inserts vacancies, updates counters and queues next page',
     ]])]);
 
     $job = new SyncSlice(1, 'bootstrap', 1);
-    $job->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class));
+    $job->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
 
     $slice = DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->first();
     expect($slice->total_count)->toBe(150)
@@ -185,7 +187,7 @@ test('monthly refresh skips deeper pages when counters and first page are unchan
         'items' => [['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Новая']]],
     ]])]);
 
-    (new SyncSlice(1, 'refresh', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class));
+    (new SyncSlice(1, 'refresh', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
 
     expect(DB::connection('avito')->table('vacancies')->where('source_id', '101')->value('title'))->toBe('Старая');
     expect(DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->value('last_checked_at'))->not->toBeNull();
