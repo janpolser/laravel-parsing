@@ -1,0 +1,13 @@
+[Unit]
+Description=Reproduce queued parser incidents and prepare local patches
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/agent-loop/runner
+EnvironmentFile=%h/agent-loop/secrets/agent.env
+ExecStart=/usr/bin/python3 -B agent-loop/bin/worker.py --home %h/agent-loop --drain
+UMask=0077
+NoNewPrivileges=true
+KillMode=mixed
+TimeoutStartSec=infinity
+TimeoutStopSec=45

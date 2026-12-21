@@ -1,0 +1,10 @@
+# Optional bridge for sanitized incident files only. The worker runs on the host.
+services:
+  app:
+    environment:
+      AGENT_LOOP_OUTBOX: /var/spool/feed-repair
+    volumes:
+      - type: bind
+        source: ${AGENT_LOOP_HOME:?Set AGENT_LOOP_HOME to the private runtime directory}/pending
+        target: /var/spool/feed-repair
+        bind: {create_host_path: false}

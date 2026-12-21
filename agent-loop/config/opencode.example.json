@@ -1,0 +1,17 @@
+{
+    "providers": {
+        "company": {
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {
+                "baseURL": "https://gateway.example.invalid/v1",
+                "apiKey": "REPLACE_IN_PRIVATE_COPY_ONLY"
+            },
+            "models": {
+                "coder": {
+                    "name": "Company coding model",
+                    "capabilities": { "tools": true }
+                }
+            }
+        }
+    }
+}

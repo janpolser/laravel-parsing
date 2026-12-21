@@ -1,0 +1,24 @@
+{
+    "source": "wb",
+    "scheduled_for": "2026-12-19T07:00:00+03:00",
+    "missing": [
+        "data.items"
+    ],
+    "sample": {
+        "status": 200,
+        "data": {
+            "vacancies": [
+                {
+                    "id": 1,
+                    "name": "Тестовая вакансия",
+                    "city_title": "Тестовый город"
+                }
+            ],
+            "range": {
+                "count": 1,
+                "offset": 0,
+                "limit": 50
+            }
+        }
+    }
+}

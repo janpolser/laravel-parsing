@@ -1,0 +1,11 @@
+{
+    "enabled_sources": [
+        "wb",
+        "perekrestok"
+    ],
+    "timeout_seconds": 2400,
+    "input_per_run": 600000,
+    "output_per_run": 20000,
+    "input_per_day": 2000000,
+    "output_per_day": 60000
+}

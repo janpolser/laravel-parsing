@@ -1,0 +1,86 @@
+name: laravel-parser-repair
+
+x-sandbox: &sandbox
+  working_dir: /workspace
+  user: "${AGENT_UID:-1001}:${AGENT_GID:-1001}"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 2
+  mem_limit: 2g
+  pids_limit: 128
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+  logging:
+    driver: none
+
+services:
+  agent:
+    <<: *sandbox
+    build:
+      context: ./docker/agent
+      target: agent
+    environment:
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      HOME: /tmp/agent
+      OPENCODE_DB: ":memory:"
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1"
+      OPENCODE_DISABLE_CLAUDE_CODE: "1"
+      OPENCODE_DISABLE_AUTOUPDATE: "1"
+      OPENCODE_DISABLE_MODELS_FETCH: "1"
+      OPENCODE_DISABLE_FREE_MODELS: "1"
+    volumes:
+      # An absent variable must fail the corresponding run without creating a host directory.
+      - type: bind
+        source: ${AGENT_WORKSPACE:-/missing/agent-workspace}
+        target: /workspace
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AGENT_INPUT:-/missing/agent-input}
+        target: /input
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AGENT_OPENCODE_CONFIG:-/missing/agent-config.json}
+        target: /run/provider.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./agent-loop/prompts/parser-fix.md
+        target: /opt/agent/parser-fix.md
+        read_only: true
+        bind: {create_host_path: false}
+
+  validator:
+    <<: *sandbox
+    build:
+      context: ./docker/agent
+      target: validator
+    network_mode: none
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+      - /workspace/bootstrap/cache:rw,nosuid,nodev,size=16m,mode=1777
+      - /workspace/storage:rw,nosuid,nodev,size=256m,mode=1777
+    entrypoint: ["php"]
+    environment:
+      HOME: /tmp
+      APP_ENV: testing
+      VIEW_COMPILED_PATH: /tmp
+      FEED_REQUEST_PACING_ENABLED: "false"
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: sqlite
+      DB_DATABASE: ":memory:"
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      SESSION_DRIVER: array
+    volumes:
+      - type: bind
+        source: ${AGENT_CHECKOUT:-/missing/agent-checkout}
+        target: /workspace
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AGENT_RESULTS:-/missing/agent-results}
+        target: /results
+        bind: {create_host_path: false}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for completed scheduled feeds with a changed API contract
+
+[Path]
+PathExistsGlob=%h/agent-loop/pending/*.json
+Unit=feed-repair.service
+
+[Install]
+WantedBy=default.target
