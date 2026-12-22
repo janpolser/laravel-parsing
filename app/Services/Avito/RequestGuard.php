@@ -13,9 +13,29 @@ class RequestGuard
 
     public function get(string $url, string $accept = 'application/json'): Response
     {
-        return $this->withPermit(function (callable $record) use ($accept, $url) {
+        // Мобильный API Авито пропускает только запросы с заголовками приложения.
+        // Без них app.avito.ru отвечает 403 «Доступ с вашего IP-адреса временно ограничен».
+        $headers = [];
+        $options = ['allow_redirects' => false];
+        if (parse_url($url, PHP_URL_HOST) === 'app.avito.ru') {
+            $appVersion = (string) config('avito.mobile_api.app_version');
+            $headers = [
+                'User-Agent' => str_replace('{app_version}', $appVersion, 'Avito/{app_version} (Android 13; SM-G991B)'),
+                'Accept-Language' => 'ru-RU,ru;q=0.9',
+                'X-Mob-App' => 'avito',
+                'X-Platform-Type' => 'android',
+                'X-Mob-App-Ver' => $appVersion,
+                'X-App-Info' => $appVersion.' ('.config('avito.mobile_api.app_build', '4686').')',
+            ];
+            $proxy = app(ProxyPool::class)->first();
+            if ($proxy !== null) {
+                $options['proxy'] = $proxy;
+            }
+        }
+
+        return $this->withPermit(function (callable $record) use ($accept, $url, $headers, $options) {
             $response = Http::accept($accept)->timeout(30)->connectTimeout(10)
-                ->withOptions(['allow_redirects' => false])->get($url);
+                ->withHeaders($headers)->withOptions($options)->get($url);
             $record($response->status(), $response->header('Retry-After'));
 
             return $response;
