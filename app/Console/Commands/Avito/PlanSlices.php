@@ -49,7 +49,21 @@ class PlanSlices extends Command
             $locations->where('avito_location_id', '!=', 621540);
         }
 
-        $ids = $locations->orderBy('avito_location_id')->pluck('avito_location_id');
+        if ($filter === []) {
+            // Дочерние локации создаются лениво только при дроблении
+            // переполненного среза. В дереве API верхний уровень имеет depth=0,
+            // а старые строки из /regions — depth=0 и parent=null.
+            $topLevel = (clone $locations)->where('depth', 0)
+                ->orderBy('avito_location_id')
+                ->pluck('avito_location_id');
+            if ($topLevel->isEmpty()) {
+                $topLevel = $locations->orderBy('avito_location_id')->pluck('avito_location_id');
+            }
+            $ids = $topLevel;
+        } else {
+            $ids = $locations->orderBy('avito_location_id')->pluck('avito_location_id');
+        }
+
         if ($ids->isEmpty()) {
             $this->error('Нет активных локаций для планирования.');
 

@@ -2,21 +2,21 @@
 
 namespace App\Console\Commands\Avito;
 
+use App\Services\Avito\CatalogClient;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Symfony\Component\Process\Process;
 
 class ResolveLocations extends Command
 {
     protected $signature = 'avito:resolve-locations
         {--limit=50 : Сколько городов резолвить за запуск}
         {--delay-ms=1000 : Пауза между запросами slocations}
-        {--headless : Запустить Chromium без окна}';
+        {--headless : Оставлено для совместимости, браузер больше не используется}';
 
     protected $description = 'Резолвит avito_location_id для городов через slocations';
 
-    public function handle(): int
+    public function handle(CatalogClient $client): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if ($limit === false) {
@@ -24,6 +24,8 @@ class ResolveLocations extends Command
 
             return self::INVALID;
         }
+        $delayMs = max(0, (int) $this->option('delay-ms'));
+
         try {
             if (! Schema::connection('avito')->hasTable('avito_locations')) {
                 $this->error('Сначала выполните avito:storage-init.');
@@ -48,92 +50,85 @@ class ResolveLocations extends Command
             return self::SUCCESS;
         }
 
-        $queries = $locations->pluck('name')->map(static fn ($name): string => (string) $name)->unique()->values()->all();
-        $file = tempnam(sys_get_temp_dir(), 'avito-locations-');
-        if ($file === false) {
-            $this->error('Не удалось создать временный файл.');
+        $resolved = 0;
+        $processed = 0;
+        $message = null;
 
-            return self::FAILURE;
+        foreach ($locations as $location) {
+            $query = trim((string) $location->name);
+            if ($query === '') {
+                continue;
+            }
+            if ($processed > 0 && $delayMs > 0) {
+                usleep($delayMs * 1000);
+            }
+
+            try {
+                $payload = $client->get('/web/1/slocations', [
+                    'locationId' => 621540,
+                    'limit' => 100,
+                    'q' => $query,
+                ]);
+            } catch (\Throwable $e) {
+                $message = $e->getMessage();
+
+                break;
+            }
+
+            $processed++;
+            $candidates = $payload['result']['locations'] ?? [];
+            if (! is_array($candidates)) {
+                continue;
+            }
+
+            $matched = null;
+            $matchedParent = null;
+            foreach ($candidates as $candidate) {
+                if (! is_array($candidate) || ! isset($candidate['id'])) {
+                    continue;
+                }
+                $names = is_array($candidate['names'] ?? null) ? $candidate['names'] : [];
+                $name = (string) ($names['1'] ?? $names[1] ?? '');
+                if ($name !== $query) {
+                    continue;
+                }
+                $matched = (int) $candidate['id'];
+                $parent = $candidate['parent']['id'] ?? null;
+                $matchedParent = is_int($parent) && $parent > 0 ? $parent : null;
+                break;
+            }
+
+            if ($matched === null || $matched < 1) {
+                continue;
+            }
+
+            $exists = DB::connection('avito')->table('avito_locations')
+                ->where('avito_location_id', $matched)
+                ->where('name', '!=', $query)
+                ->exists();
+            if ($exists) {
+                continue;
+            }
+
+            $update = ['avito_location_id' => $matched, 'updated_at' => now()];
+            if ($matchedParent !== null) {
+                $update['parent_avito_location_id'] = $matchedParent;
+            }
+            $updated = DB::connection('avito')->table('avito_locations')
+                ->where('id', $location->id)
+                ->update($update);
+            $resolved += $updated;
         }
-        file_put_contents($file, json_encode($queries, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
 
-        try {
-            $args = [
-                'xvfb-run',
-                '-a',
-                'python3',
-                base_path('scripts/avito_locations.py'),
-                '--queries-file',
-                $file,
-                '--delay-ms',
-                (string) $this->option('delay-ms'),
-            ];
-            if ($this->option('headless')) {
-                $args[] = '--headless';
-            }
-            $process = new Process($args, base_path(), null, null, 300);
-            $process->run();
-            $result = json_decode(trim($process->getOutput()), true);
-            if (! is_array($result) || ! ($result['ok'] ?? false)) {
-                $message = is_array($result) && is_string($result['message'] ?? null)
-                    ? $result['message']
-                    : 'Не удалось получить локации Avito (код '.$process->getExitCode().').';
-                $this->error($message);
-
-                return self::FAILURE;
-            }
-
-            $resolved = 0;
-            foreach ((array) ($result['results'] ?? []) as $entry) {
-                if (! is_array($entry) || ! is_string($entry['query'] ?? null)) {
-                    continue;
-                }
-                $candidates = is_array($entry['locations'] ?? null) ? $entry['locations'] : [];
-                $matched = null;
-                foreach ($candidates as $candidate) {
-                    if (! is_array($candidate) || ! isset($candidate['id'], $candidate['name'])) {
-                        continue;
-                    }
-                    if ((string) $candidate['name'] === $entry['query']) {
-                        $matched = (int) $candidate['id'];
-                        break;
-                    }
-                }
-                if ($matched === null || $matched < 1) {
-                    continue;
-                }
-                $exists = DB::connection('avito')->table('avito_locations')
-                    ->where('avito_location_id', $matched)
-                    ->where('name', '!=', $entry['query'])
-                    ->exists();
-                if ($exists) {
-                    continue;
-                }
-                $row = DB::connection('avito')->table('avito_locations')
-                    ->whereNull('avito_location_id')
-                    ->where('name', $entry['query'])
-                    ->orderBy('id')
-                    ->first();
-                if ($row === null) {
-                    continue;
-                }
-                $updated = DB::connection('avito')->table('avito_locations')
-                    ->where('id', $row->id)
-                    ->update(['avito_location_id' => $matched, 'updated_at' => now()]);
-                $resolved += $updated;
-            }
-
-            $remaining = DB::connection('avito')->table('avito_locations')->whereNull('avito_location_id')->whereNotNull('slug')->count();
-            $this->info(sprintf('Разрезолвлено городов: %d, осталось: %d.', $resolved, $remaining));
-            if (is_string($result['message'] ?? null) && $result['message'] !== '') {
-                $this->warn('Резолв остановлен: '.$result['message']);
-            }
-
-            return self::SUCCESS;
-        } finally {
-            if (is_file($file)) {
-                @unlink($file);
-            }
+        $remaining = DB::connection('avito')->table('avito_locations')
+            ->whereNull('avito_location_id')
+            ->whereNotNull('slug')
+            ->count();
+        $this->info(sprintf('Разрезолвлено городов: %d, осталось: %d.', $resolved, $remaining));
+        if ($message !== null && $message !== '') {
+            $this->warn('Резолв остановлен: '.$message);
         }
+
+        return self::SUCCESS;
     }
 }

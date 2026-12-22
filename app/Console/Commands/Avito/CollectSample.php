@@ -33,17 +33,20 @@ class CollectSample extends Command
                 return self::INVALID;
             }
         }
-        if ($this->option('fresh-key') || config('avito.client_keys.check_per_batch', true)) {
+        $current = $keys->current();
+        if ($this->option('fresh-key')
+            || $current === null
+            || config('avito.client_keys.check_per_batch', false)) {
             $key = $keys->prepareForBatch((bool) $this->option('fresh-key') || (bool) config('avito.client_keys.refresh_per_batch', false));
             if ($key === null) {
                 $this->error('Не удалось получить ключ мобильного API Avito.');
 
                 return self::FAILURE;
             }
+            $current = $keys->current() ?? $key;
         }
 
         try {
-            $current = $keys->current();
             $url = app(SearchUrl::class)->build(
                 $this->option('page') === null ? null : (int) $this->option('page'),
                 $this->option('location') === null ? null : (int) $this->option('location'),

@@ -2,19 +2,19 @@
 
 namespace App\Console\Commands\Avito;
 
+use App\Services\Avito\CatalogClient;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Symfony\Component\Process\Process;
 
 class ImportCategories extends Command
 {
     protected $signature = 'avito:import-categories
-        {--headless : Запустить Chromium без окна}';
+        {--headless : Оставлено для совместимости, браузер больше не используется}';
 
-    protected $description = 'Импортирует категории вакансий Avito в avito_categories';
+    protected $description = 'Импортирует категории вакансий Avito в avito_categories через app.avito.ru';
 
-    public function handle(): int
+    public function handle(CatalogClient $client): int
     {
         try {
             if (! Schema::connection('avito')->hasTable('avito_categories')) {
@@ -28,53 +28,52 @@ class ImportCategories extends Command
             return self::FAILURE;
         }
 
-        $args = [
-            'xvfb-run',
-            '-a',
-            'python3',
-            base_path('scripts/avito_categories.py'),
-        ];
-        if ($this->option('headless')) {
-            $args[] = '--headless';
-        }
-        $process = new Process($args, base_path(), null, null, 180);
-        $process->run();
-        $result = json_decode(trim($process->getOutput()), true);
-        if (! is_array($result) || ! ($result['ok'] ?? false)) {
-            $message = is_array($result) && is_string($result['message'] ?? null)
-                ? $result['message']
-                : 'Не удалось получить категории Avito (код '.$process->getExitCode().').';
-            $this->error($message);
+        try {
+            $payload = $client->get('/web/1/category/tree', ['categoryId' => 111]);
+        } catch (\Throwable $e) {
+            $this->error('Не удалось получить категории Avito: '.$e->getMessage());
 
             return self::FAILURE;
         }
 
-        $categories = is_array($result['categories'] ?? null) ? $result['categories'] : [];
+        $items = is_array($payload['items'] ?? null) ? $payload['items'] : [];
+        $categories = [];
+        $this->collectCategories($items, $categories);
+
         $now = now();
         $rows = [];
         foreach ($categories as $category) {
-            $id = $category['avito_category_id'] ?? null;
+            $id = (int) ($category['id'] ?? 0);
             $name = trim((string) ($category['name'] ?? ''));
-            if (! is_int($id) || $id < 1 || $name === '') {
+            if ($id < 1 || $name === '' || (int) ($category['categoryId'] ?? 0) !== 111) {
                 continue;
             }
+            if (mb_strtolower($name) === 'ищу работу') {
+                continue;
+            }
+
+            $urlPath = is_string($category['url'] ?? null) ? $category['url'] : null;
+            $slug = null;
+            if ($urlPath !== null) {
+                if (preg_match('/\/vakansii\/([a-z0-9_~-]+?)(?:-[A-Za-z0-9_~-]+)?(?:[\/?]|$)/', $urlPath, $matches) === 1) {
+                    $slug = $matches[1];
+                }
+            }
+
             $rows[] = [
                 'avito_category_id' => $id,
-                'parent_avito_category_id' => is_int($category['parent_avito_category_id'] ?? null)
-                    ? $category['parent_avito_category_id']
-                    : null,
+                'parent_avito_category_id' => 111,
                 'name' => $name,
-                'slug' => is_string($category['slug'] ?? null) ? $category['slug'] : null,
-                'url_path' => is_string($category['url_path'] ?? null) ? $category['url_path'] : null,
-                'filter_params' => is_array($category['filter_params'] ?? null)
-                    ? json_encode($category['filter_params'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
-                    : null,
-                'level' => is_int($category['level'] ?? null) ? $category['level'] : null,
+                'slug' => $slug,
+                'url_path' => $urlPath,
+                'filter_params' => null,
+                'level' => 1,
                 'is_active' => true,
                 'created_at' => $now,
                 'updated_at' => $now,
             ];
         }
+
         if ($rows === []) {
             $this->error('Список категорий пуст.');
 
@@ -92,5 +91,22 @@ class ImportCategories extends Command
         $this->info('Импортировано категорий: '.count($rows).'.');
 
         return self::SUCCESS;
+    }
+
+    /**
+     * @param  array<int, mixed>  $items
+     * @param  array<int, array<string, mixed>>  $categories
+     */
+    private function collectCategories(array $items, array &$categories): void
+    {
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $categories[] = $item;
+            if (is_array($item['subs'] ?? null)) {
+                $this->collectCategories($item['subs'], $categories);
+            }
+        }
     }
 }

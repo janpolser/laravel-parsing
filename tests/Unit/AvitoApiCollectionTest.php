@@ -28,6 +28,7 @@ function createAvitoTestSchema(): void
         '2026_12_15_000003_create_avito_probe_results_table.php',
         '2026_12_15_000000_create_avito_queue_tables.php',
         '2026_12_18_000000_create_avito_client_keys_table.php',
+        '2026_12_22_000000_create_avito_companies_table.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
         $migration->up();
@@ -41,7 +42,9 @@ function createAvitoTestSchema(): void
         'avito.mobile_api.validation_delay_ms' => 0,
     ]);
     putenv('AVITO_GATEWAY_URL=');
+    putenv('AVITO_GATEWAY_URLS=');
     putenv('SCRAPER_PROXY_URLS=');
+    \App\Services\Avito\ProxyPool::reset();
 }
 
 beforeEach(function () {
@@ -49,6 +52,7 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    \App\Services\Avito\ProxyPool::reset();
     DB::purge('avito');
 });
 
@@ -74,7 +78,13 @@ test('avito api maps item fields and skips banners', function () {
             'title' => 'Курьер',
             'description' => 'Описание',
             'address' => 'Москва',
-            'sellerInfo' => ['name' => 'ООО Тест', 'employerType' => 'Прямой работодатель'],
+            'sellerInfo' => [
+                'name' => 'ООО Тест',
+                'displayName' => 'ООО Тест',
+                'employerType' => 'Прямой работодатель',
+                'userKey' => '305ea035649074350d6937394f5bca42',
+                'link' => 'ru.avito://1/user/profile?userKey=305ea035649074350d6937394f5bca42',
+            ],
         ]],
         ['type' => 'item', 'value' => [
             'id' => 103,
@@ -92,6 +102,9 @@ test('avito api maps item fields and skips banners', function () {
         'title' => 'Курьер',
         'description' => 'Описание',
         'company' => 'ООО Тест',
+        'company_avito_id' => '305ea035649074350d6937394f5bca42',
+        'company_url' => 'https://www.avito.ru/user/305ea035649074350d6937394f5bca42/profile',
+        'company_employer_type' => 'Прямой работодатель',
         'location' => 'Москва',
         'source_published_at' => '2023-11-14 22:13:20',
     ]);
@@ -113,6 +126,41 @@ test('vacancy storage inserts only new rows without overwriting existing', funct
     expect(DB::connection('avito')->table('vacancies')->count())->toBe(2);
 });
 
+test('companies are stored once and linked to vacancies', function () {
+    $storage = app(VacancyStorage::class);
+    $userId = '305ea035649074350d6937394f5bca42';
+    $company = [
+        'company' => 'Самокат',
+        'company_avito_id' => $userId,
+        'company_url' => 'https://www.avito.ru/user/'.$userId.'/profile',
+        'company_employer_type' => 'Прямой работодатель',
+    ];
+
+    $storage->insertNew([
+        ['source_id' => '201', 'title' => 'Первая'] + $company,
+        ['source_id' => '202', 'title' => 'Вторая'] + $company,
+        ['source_id' => '203', 'title' => 'Частное лицо', 'company' => 'Частное лицо'],
+    ]);
+
+    $companyRow = DB::connection('avito')->table('avito_companies')->first();
+    expect(DB::connection('avito')->table('avito_companies')->count())->toBe(1)
+        ->and($companyRow->avito_user_id)->toBe($userId)
+        ->and($companyRow->name)->toBe('Самокат')
+        ->and($companyRow->url)->toBe('https://www.avito.ru/user/'.$userId.'/profile')
+        ->and($companyRow->employer_type)->toBe('Прямой работодатель');
+    expect(DB::connection('avito')->table('vacancies')->where('source_id', '201')->value('company_id'))->toBe((int) $companyRow->id)
+        ->and(DB::connection('avito')->table('vacancies')->where('source_id', '202')->value('company_id'))->toBe((int) $companyRow->id)
+        ->and(DB::connection('avito')->table('vacancies')->where('source_id', '203')->value('company_id'))->toBeNull();
+
+    $storage->insertNew([
+        ['source_id' => '204', 'title' => 'Третья', 'company' => 'Самокат Партнёр'] + $company,
+    ]);
+
+    expect(DB::connection('avito')->table('avito_companies')->count())->toBe(1)
+        ->and(DB::connection('avito')->table('avito_companies')->value('name'))->toBe('Самокат Партнёр')
+        ->and(DB::connection('avito')->table('vacancies')->where('source_id', '204')->value('company_id'))->toBe((int) $companyRow->id);
+});
+
 test('bootstrap slice inserts vacancies, updates counters and queues next page', function () {
     Queue::fake();
     DB::connection('avito')->table('avito_collection_slices')->insert([
@@ -129,6 +177,7 @@ test('bootstrap slice inserts vacancies, updates counters and queues next page',
         'count' => 70,
         'totalCount' => 150,
         'mainCount' => 70,
+        'nextPageId' => '2',
         'items' => [
             ['type' => 'banner', 'value' => ['id' => 0]],
             ['type' => 'item', 'value' => [
@@ -150,16 +199,47 @@ test('bootstrap slice inserts vacancies, updates counters and queues next page',
     $slice = DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->first();
     expect($slice->total_count)->toBe(150)
         ->and($slice->main_count)->toBe(70)
-        ->and($slice->last_page)->toBe(2)
+        ->and($slice->last_page)->toBe(1)
         ->and($slice->state)->toBe('active')
         ->and($slice->next_page)->toBe(2)
         ->and($slice->pages_seen)->toBe(1);
     expect(DB::connection('avito')->table('vacancies')->count())->toBe(2);
     expect(DB::connection('avito')->table('vacancies')->where('source_id', '101')->value('url'))->toBe('https://www.avito.ru/101');
     Queue::assertPushed(SyncSlice::class, fn (SyncSlice $pushed) => $pushed->sliceId === 1 && $pushed->page === 2 && $pushed->mode === 'bootstrap');
+    Http::assertSentCount(1);
 });
 
-test('monthly refresh skips deeper pages when counters and first page are unchanged', function () {
+test('срез завершается без nextPageId и не верит счётчикам', function () {
+    Queue::fake();
+    DB::connection('avito')->table('avito_collection_slices')->insert([
+        'id' => 1,
+        'location_id' => 637640,
+        'category_id' => 111,
+        'slice_key' => hash('sha256', 'test'),
+        'state' => 'active',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    Http::fake(['app.avito.ru/*' => Http::response(['status' => 'ok', 'result' => [
+        'count' => 70,
+        'totalCount' => 150,
+        'mainCount' => 70,
+        'items' => [
+            ['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Курьер']],
+        ],
+    ]])]);
+
+    (new SyncSlice(1, 'bootstrap', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
+
+    $slice = DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->first();
+    expect($slice->state)->toBe('exhausted')
+        ->and($slice->last_page)->toBe(1)
+        ->and($slice->last_full_scan_at)->not->toBeNull();
+    Queue::assertNothingPushed();
+});
+
+test('повторный обход идёт по страницам и не опирается на count и хеш', function () {
     Queue::fake();
     $hash = AvitoApi::firstPageHash([['source_id' => '101']]);
     DB::connection('avito')->table('avito_collection_slices')->insert([
@@ -167,7 +247,7 @@ test('monthly refresh skips deeper pages when counters and first page are unchan
         'location_id' => 637640,
         'category_id' => 111,
         'slice_key' => hash('sha256', 'test'),
-        'state' => 'exhausted',
+        'state' => 'active',
         'total_count' => 150,
         'main_count' => 70,
         'last_page' => 2,
@@ -184,14 +264,86 @@ test('monthly refresh skips deeper pages when counters and first page are unchan
         'count' => 70,
         'totalCount' => 150,
         'mainCount' => 70,
-        'items' => [['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Новая']]],
+        'nextPageId' => '2',
+        'items' => [
+            ['type' => 'item', 'value' => ['id' => 103, 'category' => ['id' => 111], 'title' => 'Новая']],
+            ['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Новая']],
+        ],
     ]])]);
 
     (new SyncSlice(1, 'refresh', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
 
     expect(DB::connection('avito')->table('vacancies')->where('source_id', '101')->value('title'))->toBe('Старая');
-    expect(DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->value('last_checked_at'))->not->toBeNull();
-    Queue::assertNothingPushed();
+    expect(DB::connection('avito')->table('vacancies')->where('source_id', '103')->value('title'))->toBe('Новая');
+    $slice = DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->first();
+    expect($slice->state)->toBe('active')
+        ->and($slice->next_page)->toBe(2)
+        ->and($slice->last_page)->toBe(1);
+    Queue::assertPushed(SyncSlice::class, fn (SyncSlice $pushed) => $pushed->sliceId === 1 && $pushed->page === 2 && $pushed->mode === 'refresh');
+});
+
+test('предохранитель страниц переводит срез в needs_split и дробит по категориям', function () {
+    Queue::fake();
+    config(['avito.collection.max_pages_per_slice' => 1]);
+    DB::connection('avito')->table('avito_categories')->insert([
+        ['avito_category_id' => 1101, 'parent_avito_category_id' => 111, 'name' => 'IT', 'is_active' => true],
+        ['avito_category_id' => 1102, 'parent_avito_category_id' => 111, 'name' => 'Продажи', 'is_active' => true],
+    ]);
+    DB::connection('avito')->table('avito_collection_slices')->insert([
+        'id' => 1,
+        'location_id' => 637640,
+        'category_id' => 111,
+        'slice_key' => hash('sha256', 'test'),
+        'state' => 'active',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    Http::fake(['app.avito.ru/*' => Http::response(['status' => 'ok', 'result' => [
+        'nextPageId' => '2',
+        'items' => [['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Курьер']]],
+    ]])]);
+
+    (new SyncSlice(1, 'bootstrap', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
+
+    expect(DB::connection('avito')->table('avito_collection_slices')->where('id', 1)->value('state'))->toBe('needs_split');
+    $children = DB::connection('avito')->table('avito_collection_slices')->where('id', '!=', 1)->orderBy('category_id')->get();
+    expect($children)->toHaveCount(2)
+        ->and((int) $children[0]->category_id)->toBe(1101)
+        ->and((int) $children[1]->category_id)->toBe(1102)
+        ->and((int) $children[0]->location_id)->toBe(637640);
+    Queue::assertPushed(SyncSlice::class, 2);
+});
+
+test('при отсутствии дочерних категорий срез дробится по локациям', function () {
+    Queue::fake();
+    config(['avito.collection.max_pages_per_slice' => 1]);
+    DB::connection('avito')->table('avito_locations')->insert([
+        ['avito_location_id' => 637640, 'parent_avito_location_id' => null, 'name' => 'Москва', 'depth' => 0, 'is_active' => true],
+        ['avito_location_id' => 637650, 'parent_avito_location_id' => 637640, 'name' => 'Зеленоград', 'depth' => 1, 'is_active' => true],
+    ]);
+    DB::connection('avito')->table('avito_collection_slices')->insert([
+        'id' => 1,
+        'location_id' => 637640,
+        'category_id' => 111,
+        'slice_key' => hash('sha256', 'test'),
+        'state' => 'active',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    Http::fake(['app.avito.ru/*' => Http::response(['status' => 'ok', 'result' => [
+        'nextPageId' => '2',
+        'items' => [['type' => 'item', 'value' => ['id' => 101, 'category' => ['id' => 111], 'title' => 'Курьер']]],
+    ]])]);
+
+    (new SyncSlice(1, 'bootstrap', 1))->handle(fakeGuard(), app(AvitoApi::class), app(VacancyStorage::class), app(ClientKeyManager::class));
+
+    $child = DB::connection('avito')->table('avito_collection_slices')->where('id', '!=', 1)->first();
+    expect($child)->not->toBeNull()
+        ->and((int) $child->location_id)->toBe(637650)
+        ->and((int) $child->category_id)->toBe(111);
+    Queue::assertPushed(SyncSlice::class, 1);
 });
 
 test('plan slices creates slices for active locations and skips root by default', function () {

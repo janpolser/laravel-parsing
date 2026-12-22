@@ -4,8 +4,11 @@ namespace App\Jobs\Avito;
 
 use App\Services\Avito\AvitoApi;
 use App\Services\Avito\ClientKeyManager;
+use App\Services\Avito\GatewayUnavailableException;
 use App\Services\Avito\RequestGuard;
+use App\Services\Avito\SliceSplitter;
 use App\Services\Avito\VacancyStorage;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\DB;
@@ -16,13 +19,14 @@ class SyncSlice implements ShouldQueue
 {
     use Queueable;
 
-    public int $tries = 1;
+    public int $tries = 20;
 
     public function __construct(
         public int $sliceId,
         public string $mode = 'bootstrap',
         public int $page = 1,
         public int $maxPage = 0,
+        public string $previousHash = '',
     ) {}
 
     public function handle(RequestGuard $guard, AvitoApi $api, VacancyStorage $storage, ClientKeyManager $keys): void
@@ -36,119 +40,183 @@ class SyncSlice implements ShouldQueue
             throw new RuntimeException('Неизвестный режим среза Avito.');
         }
 
-        // Первая страница открывает серию запросов среза: ключ перепроверяем
-        // один раз, дальше страницы переиспользуют его из кэша.
-        if ($this->page === 1 && config('avito.client_keys.check_per_batch', true)) {
+        // Ключ не проверяем отдельным запросом на каждый срез: берём активный
+        // из БД/кэша. Ответ самого API (200/403/400) служит проверкой.
+        $key = $keys->current();
+        if ($key === null) {
             $key = $keys->prepareForBatch((bool) config('avito.client_keys.refresh_per_batch', false));
             if ($key === null) {
-                throw new RuntimeException('Не удалось получить ключ мобильного API Avito.');
+                $this->deferOrThrow(60, 'Не удалось получить ключ мобильного API Avito.');
+
+                return;
             }
         }
 
-        $guard->withPermit(function (callable $record) use ($db, $slice, $api, $storage) {
-            $response = $api->fetch(
-                (int) $slice->location_id,
-                $this->page,
-                (int) $slice->category_id,
-                is_string($slice->query) && $slice->query !== '' ? $slice->query : null
-            );
-            $record((int) $response['status'], $response['retry_after']);
-            if ((int) $response['status'] !== 200) {
-                throw new RuntimeException('API Avito вернул HTTP '.$response['status'].'.');
-            }
-            $result = $response['result'];
-            if (! is_array($result)) {
-                throw new RuntimeException('API Avito вернул некорректный ответ.');
-            }
+        try {
+            $response = $guard->withPermit(function (callable $record) use ($api, $slice) {
+                $response = $api->fetch(
+                    (int) $slice->location_id,
+                    $this->page,
+                    (int) $slice->category_id,
+                    is_string($slice->query) && $slice->query !== '' ? $slice->query : null
+                );
 
-            $rows = $api->mapItems($response['items']);
+                $status = (int) $response['status'];
+                $kind = (string) ($response['failure_kind'] ?? ($status === 200 ? 'ok' : 'http'));
+                $record(
+                    $status,
+                    $response['retry_after'] ?? null,
+                    $kind === 'rate_limited' ? '429' : $kind,
+                );
+
+                return $response;
+            });
+        } catch (GatewayUnavailableException $e) {
+            $guard->recordStatus(503, null, 'gateway');
+            $this->deferOrThrow($this->pauseDelay(), $e->getMessage());
+
+            return;
+        } catch (\Illuminate\Http\Client\ConnectionException $e) {
+            $this->deferOrThrow(60, 'Не удалось подключиться к API Avito: '.$e->getMessage());
+
+            return;
+        }
+
+        $status = (int) $response['status'];
+        if ($status !== 200) {
+            $kind = (string) ($response['failure_kind'] ?? 'http');
+            if ($kind === 'key' || $kind === 'version') {
+                $keys->dispatchRefresh();
+            }
+            $delay = in_array($kind, ['rate_limited', 'gateway', 'blocked', 'http'], true)
+                ? $this->pauseDelay()
+                : 60;
+            $this->deferOrThrow($delay, sprintf(
+                'API Avito вернул HTTP %d (%s).',
+                $status,
+                $kind,
+            ));
+
+            return;
+        }
+
+        $result = $response['result'];
+        if (! is_array($result)) {
+            throw new RuntimeException('API Avito вернул некорректный ответ.');
+        }
+
+        $items = is_array($response['items'] ?? null) ? $response['items'] : [];
+        $rows = $api->mapItems($items);
+        $inserted = $storage->insertNew($rows);
+        $now = now('UTC');
+        $db->table('avito_collection_slices')->where('id', $this->sliceId)->increment('pages_seen');
+
+        $hasItems = false;
+        $ids = [];
+        foreach ($items as $entry) {
+            if (! is_array($entry) || ($entry['type'] ?? null) !== 'item') {
+                continue;
+            }
+            $hasItems = true;
+            $value = is_array($entry['value'] ?? null) ? $entry['value'] : [];
+            $id = $value['id'] ?? null;
+            if (is_int($id) || (is_string($id) && ctype_digit($id))) {
+                $ids[] = (string) $id;
+            }
+        }
+
+        $pageHash = hash('sha256', implode(',', $ids));
+        $nextPageId = $result['nextPageId'] ?? null;
+        $hasNextPage = array_key_exists('nextPageId', $result)
+            && $nextPageId !== null
+            && $nextPageId !== ''
+            && $nextPageId !== 0
+            && $nextPageId !== '0';
+        $repeated = $this->page > 1
+            && $this->previousHash !== ''
+            && hash_equals($this->previousHash, $pageHash);
+        $cap = max(1, (int) config('avito.collection.max_pages_per_slice', 30));
+
+        $update = [
+            'last_checked_at' => $now,
+            'last_page' => $this->page,
+            'updated_at' => $now,
+        ];
+        if ($this->page === 1) {
             $counts = AvitoApi::counts($result);
-            $hash = AvitoApi::firstPageHash($rows);
-            $newest = $rows[0]['source_id'] ?? null;
-            $inserted = $storage->insertNew($rows);
-            $now = now('UTC');
-            $db->table('avito_collection_slices')->where('id', $this->sliceId)->increment('pages_seen');
+            $update['total_count'] = $counts['total_count'];
+            $update['main_count'] = $counts['count'];
+        }
 
-            if ($this->mode === 'bootstrap') {
-                $lastPage = $this->page === 1
-                    ? AvitoApi::pagesCount($counts['count'])
-                    : max(1, (int) ($slice->last_page ?? 1));
-                if ($this->page === 1) {
-                    $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                        'total_count' => $counts['total_count'],
-                        'main_count' => $counts['count'],
-                        'first_page_hash' => $hash,
-                        'newest_source_id' => $newest,
-                        'last_page' => $lastPage > 0 ? $lastPage : null,
-                        'last_checked_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-                } else {
-                    $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                        'last_checked_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-                }
-
-                if ($rows === [] || $this->page >= max(1, $lastPage)) {
-                    $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                        'state' => 'exhausted',
-                        'last_full_scan_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-                    Log::info('Avito slice bootstrap complete', ['slice' => $this->sliceId, 'page' => $this->page, 'inserted' => $inserted]);
-                } else {
-                    $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                        'state' => 'active',
-                        'next_page' => $this->page + 1,
-                        'updated_at' => $now,
-                    ]);
-                    self::dispatch($this->sliceId, 'bootstrap', $this->page + 1)->onConnection('avito');
-                }
-
-                return;
-            }
-
-            if ($this->page === 1) {
-                $oldTotal = (int) $slice->total_count;
-                $oldMain = (int) $slice->main_count;
-                $oldHash = (string) ($slice->first_page_hash ?? '');
-                $changed = $counts['total_count'] !== $oldTotal || $counts['count'] !== $oldMain || $hash !== $oldHash;
-                $lastPage = max(1, (int) ($slice->last_page ?? AvitoApi::pagesCount($counts['count'])));
-                $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                    'total_count' => $counts['total_count'],
-                    'main_count' => $counts['count'],
-                    'first_page_hash' => $hash,
-                    'newest_source_id' => $newest,
-                    'last_page' => $lastPage,
-                    'last_checked_at' => $now,
-                    'updated_at' => $now,
-                ]);
-                if (! $changed) {
-                    Log::info('Avito slice unchanged', ['slice' => $this->sliceId]);
-
-                    return;
-                }
-                $delta = max(0, $counts['count'] - $oldMain);
-                $this->maxPage = $delta > 0 ? min($lastPage, (int) ceil($delta / AvitoApi::PAGE_SIZE) + 1) : 1;
-                if ($this->maxPage > 1) {
-                    self::dispatch($this->sliceId, 'refresh', 2, $this->maxPage)->onConnection('avito');
-                } else {
-                    Log::info('Avito slice refreshed', ['slice' => $this->sliceId, 'page' => 1, 'inserted' => $inserted]);
-                }
-
-                return;
-            }
-
-            $db->table('avito_collection_slices')->where('id', $this->sliceId)->update([
-                'last_checked_at' => $now,
-                'updated_at' => $now,
+        if (! $hasItems || ! $hasNextPage || $repeated) {
+            $update['state'] = 'exhausted';
+            $update['next_page'] = $this->page;
+            $update['last_full_scan_at'] = $now;
+            $db->table('avito_collection_slices')->where('id', $this->sliceId)->update($update);
+            Log::info('Avito slice complete', [
+                'slice' => $this->sliceId,
+                'mode' => $this->mode,
+                'page' => $this->page,
+                'inserted' => $inserted,
+                'reason' => ! $hasItems ? 'no_items' : (! $hasNextPage ? 'no_next_page' : 'repeated_page'),
             ]);
-            if ($rows === [] || $inserted === 0 || $this->page >= $this->maxPage) {
-                Log::info('Avito slice refreshed', ['slice' => $this->sliceId, 'page' => $this->page, 'inserted' => $inserted]);
-            } else {
-                self::dispatch($this->sliceId, 'refresh', $this->page + 1, $this->maxPage)->onConnection('avito');
+
+            return;
+        }
+
+        if ($this->page >= $cap) {
+            $update['state'] = 'needs_split';
+            $update['next_page'] = $this->page;
+            $db->table('avito_collection_slices')->where('id', $this->sliceId)->update($update);
+            Log::warning('Avito slice needs split', ['slice' => $this->sliceId, 'page' => $this->page]);
+            app(SliceSplitter::class)->split($this->sliceId);
+
+            return;
+        }
+
+        $update['state'] = 'active';
+        $update['next_page'] = $this->page + 1;
+        $db->table('avito_collection_slices')->where('id', $this->sliceId)->update($update);
+
+        self::dispatch($this->sliceId, $this->mode, $this->page + 1, 0, $pageHash)->onConnection('avito');
+    }
+
+    private function pauseDelay(): int
+    {
+        try {
+            $state = DB::connection('avito')->table('request_state')->where('id', 1)->first();
+            if ($state?->paused_until) {
+                $seconds = (int) ceil(CarbonImmutable::now('UTC')->diffInSeconds(
+                    CarbonImmutable::parse($state->paused_until),
+                    false
+                ));
+                if ($seconds > 0) {
+                    return $seconds;
+                }
             }
-        });
+        } catch (\Throwable) {
+        }
+
+        return 60;
+    }
+
+    private function deferOrThrow(int $seconds, string $message): void
+    {
+        $seconds = max(1, $seconds);
+        Log::warning('Avito slice deferred', [
+            'slice' => $this->sliceId,
+            'mode' => $this->mode,
+            'page' => $this->page,
+            'seconds' => $seconds,
+            'message' => $message,
+        ]);
+
+        if ($this->job !== null) {
+            $this->release($seconds);
+
+            return;
+        }
+
+        throw new RuntimeException($message);
     }
 }

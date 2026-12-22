@@ -72,7 +72,7 @@ class RemoteConfigProvider
                 $parameters['key'] = $key;
             }
 
-            $proxy = $this->proxies->first();
+            $proxy = $this->proxies->next();
             if ($proxy !== null) {
                 $http = $http->withOptions(['proxy' => $proxy]);
             }

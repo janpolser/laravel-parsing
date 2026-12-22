@@ -59,6 +59,11 @@ class RefreshSlices extends Command
         }
 
         foreach ($ids as $id) {
+            DB::connection('avito')->table('avito_collection_slices')->where('id', $id)->update([
+                'state' => 'active',
+                'next_page' => 1,
+                'updated_at' => now(),
+            ]);
             SyncSlice::dispatch((int) $id, 'refresh', 1)->onConnection('avito');
         }
         $this->info('Поставлено срезов на сверку: '.$ids->count().'.');

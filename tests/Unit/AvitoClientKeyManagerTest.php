@@ -186,3 +186,27 @@ it('по --fresh-key заново собирает ключ из apk, если �
         @rmdir($dir);
     }
 });
+
+it('в режиме auto использует только APK и не ходит в remote config и мобильный сайт', function (): void {
+    $valid = 'af0deccbgcgidddjgnvljitntccdduijhdinfgjgfjir';
+    fakeAvitoKeyApi($valid);
+
+    $dir = sys_get_temp_dir().'/avito-apk-'.uniqid();
+    mkdir($dir);
+    $apk = makeAvitoKeyApk("?key={$valid}");
+    rename($apk, $dir.'/app.apk');
+    config(['avito.client_keys.apk_dir' => $dir, 'avito.client_keys.keep_downloaded_apk' => true]);
+
+    try {
+        $result = app(ClientKeyManager::class)->refresh('auto');
+
+        expect($result['ok'])->toBeTrue()
+            ->and($result['source'])->toBe('apk')
+            ->and($result['key'])->toBe($valid);
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), '/config/get')
+            || str_contains($request->url(), 'm.avito.ru'));
+    } finally {
+        array_map('unlink', glob($dir.'/*') ?: []);
+        @rmdir($dir);
+    }
+});

@@ -10,19 +10,23 @@
 ## Принятые решения
 
 - Источник данных — API `app.avito.ru/api/11/items` с ключом из приватного env.
-- Список городов берётся со страницы `/regions`: элементы
-  `a[data-marker^="city("]` содержат `slug` и название. Это один запрос вместо
-  обхода `slocations` по всем городам.
-- `avito_location_id` резолвится лениво через `web/1/slocations` отдельной
-  командой `avito:resolve-locations` и кэшируется в `avito_locations`.
-- Категории вакансий импортируются со страницы `/rossiya/vakansii` в
-  `avito_categories` (числовой `avito_category_id`, `filter_params`, url/slug).
-  Срезы по категориям нужны в первую очередь для крупных городов, где базовый
-  срез упирается в лимит страниц; для маленьких городов достаточно категории 111.
-- Куки для `slocations` не храним в env и Git: Playwright-сессия сама получает их
-  при открытии страницы Авито, затем вызывает `slocations` из контекста страницы.
-- Браузерная сессия привязана к выходному IP шлюза: если IP меняется внутри
-  сессии, команда останавливается и не отправляет старые cookies с новым IP.
+- Дерево локаций импортируется через `app.avito.ru`:
+  `avito:import-locations` рекурсивно обходит
+  `/api/3/locations/{id}/children` начиная с `621540` и сохраняет
+  `avito_location_id`, `parent_avito_location_id`, имя и `depth` в
+  `avito_locations`. Верхний уровень (`depth=0`) — регионы и крупные города;
+  дочерние города создаются лениво при дроблении срезов.
+- `avito_location_id` для старых строк без ID резолвится через
+  `app.avito.ru/web/1/slocations` отдельной командой
+  `avito:resolve-locations` и кэшируется в `avito_locations`.
+- Категории вакансий импортируются через `app.avito.ru/web/1/category/tree`
+  (`categoryId=111`) в `avito_categories` (числовой `avito_category_id`,
+  url/slug). Срезы по категориям нужны в первую очередь для крупных городов,
+  где базовый срез упирается в лимит страниц; для маленьких городов достаточно
+  категории 111.
+- Для импорта справочников браузер и cookies не нужны: запросы идут через те же
+  шлюзы `AVITO_GATEWAY_URLS`, что и сбор вакансий, без Playwright и PoW-страниц.
+  Прямой доступ к `www.avito.ru` с серверных IP закрыт фаерволом Авито.
 - Публичный URL вакансии храним как `https://www.avito.ru/{id}`; он отдаёт 301
   на канонический адрес и не требует дополнительного запроса при сборе.
 - Первичный полный обход — только вручную, не в расписании.
@@ -50,6 +54,19 @@
 - `depth`
 - `is_active`
 - timestamps
+
+### `avito_companies`
+
+- `id` — внутренний ID компании
+- `avito_user_id` — стабильный `sellerInfo.userKey` из API (уникальный)
+- `name` — название работодателя
+- `url` — ссылка на профиль `https://www.avito.ru/user/{userKey}/profile`
+- `employer_type` — тип из API `sellerInfo.employerType` (например, «Прямой работодатель»)
+- `created_at`, `updated_at`
+
+В `vacancies` добавлено поле `company_id` (nullable, индекс) — связь с
+`avito_companies.id`. Если у продавца нет `userKey` (например, «Частное лицо»),
+компания не создаётся и `company_id` остаётся пустым.
 
 ### `avito_collection_slices`
 
@@ -106,13 +123,16 @@ php artisan avito:refresh
 php artisan avito:probe-slices --limit=50 --delay-ms=500
 ```
 
-`probe-slices` ротирует шлюзы из `AVITO_GATEWAY_URLS` или `--gateway`,
-переключается на следующий при 429/403, а если все шлюзы недоступны — ждёт
-`--wait-seconds` (по умолчанию 120 с) и повторяет до `--cycles` (по умолчанию 5) попыток.
+`probe-slices` остаётся только ручной диагностикой и в рабочем цикле не
+используется: список локаций уже известен, а сбор сам сохраняет `count` и
+`totalCount` из ответов.
 
+Актуальный алгоритм обхода, ротации двух шлюзов и ленивого дробления срезов
+описан в [avito-mobile-proxy-plan.md](avito-mobile-proxy-plan.md).
 `avito:refresh` ставит в очередь только завершённые срезы (`state=exhausted`),
-проверенные более 28 дней назад. Полный повторный обход — только ручной запуск
-после сброса состояния срезов:
+проверенные более 28 дней назад, и проходит их заново по страницам без опоры
+на хеши и счётчики. Полный повторный обход — только ручной запуск после сброса
+состояния срезов:
 
 ```bash
 php artisan avito:reset-slices
@@ -122,12 +142,12 @@ php artisan avito:queue-bootstrap
 ## Статус реализации
 
 - [x] Миграция `avito_locations` и `avito_collection_slices`.
-- [x] Playwright-скрипт `scripts/avito_locations.py` для `slocations` без
-  сохранения кук.
-- [x] Команда `avito:import-locations` — импорт городов со страницы `/regions`
-  (`slug` + имя) без хранения кук.
+- [x] Команда `avito:import-locations` — рекурсивный импорт дерева локаций
+  через `app.avito.ru/api/3/locations/{id}/children` (84 запроса, 9602 записи).
 - [x] Команда `avito:resolve-locations` — ленивый резолв `avito_location_id`
-  через `slocations`.
+  через `app.avito.ru/web/1/slocations` без браузера.
+- [x] Команда `avito:import-categories` — импорт 54 категорий вакансий через
+  `app.avito.ru/web/1/category/tree?categoryId=111`.
 - [x] API-клиент `AvitoApi` для `app.avito.ru/api/11/items` через шлюз.
 - [x] Задание `SyncSlice` с режимами первичного обхода и месячной сверки.
 - [x] Команды `avito:plan-slices`, `avito:queue-bootstrap`, `avito:refresh`.
@@ -139,7 +159,11 @@ php artisan avito:queue-bootstrap
 
 ## Открытые проверки
 
-- Ответ `slocations` с пустым `q` после решения PoW-проверки.
+- Категории из `web/1/category/tree` имеют id навигационного дерева сайта
+  (`117205…117261`); мобильный API `app.avito.ru/api/11/items` отклоняет их как
+  `categoryId` (`incorrect-data`). Для дробления крупных срезов по категориям
+  нужно передавать `f`/`params` из `url` выбранной категории или использовать
+  фильтр «Профессия» (`params[144170]`).
 - Максимальный номер страницы API при большом `count`.
 - Редирект `https://www.avito.ru/{id}` без авторизованных кук.
 - Какие поля использовать для пагинации: `count` или `totalCount`; оба

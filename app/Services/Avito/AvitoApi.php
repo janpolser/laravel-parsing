@@ -15,30 +15,125 @@ class AvitoApi
         private ProxyPool $proxies,
     ) {}
 
+    /**
+     * @return array{status: int, retry_after: ?string, result: ?array, items: array, failure_kind: string}
+     */
     public function fetch(int $locationId, int $page, int $categoryId = 111, ?string $query = null, ?string $proxy = null, int $timeout = 30): array
     {
         $key = $this->keys->currentKey();
         $version = $this->keys->currentVersion();
-        $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $key, $version);
-        $options = ['allow_redirects' => false];
-        $proxy = $proxy ?? $this->proxy();
-        if ($proxy !== null) {
-            $this->assertProxy($proxy);
-            $options['proxy'] = $proxy;
-        }
-        $response = $this->send($url, $options, $timeout);
+        $explicitProxy = $proxy !== null;
+        $configured = $this->proxies->configured();
 
-        // Ключ мог отозвать Авито: один раз меняем его и повторяем запрос.
-        if ($key !== null && $response->status() === 403 && $this->isUnknownKey($response)) {
-            $this->keys->markRejected($key);
-            $fresh = $this->keys->nextKeyExcluding($key);
-
-            if ($fresh !== null) {
-                $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $fresh->key, $fresh->api_version);
-                $response = $this->send($url, $options, $timeout);
+        if (! $explicitProxy) {
+            if ($configured) {
+                $proxy = $this->proxies->next();
+                if ($proxy === null) {
+                    throw new GatewayUnavailableException('Все шлюзы Avito временно недоступны.');
+                }
+            } else {
+                $proxy = null;
             }
         }
 
+        $triedProxies = [];
+        $keyRetried = false;
+        $currentKey = $key;
+
+        while (true) {
+            $triedProxies[] = $proxy;
+            $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $currentKey, $version);
+            $options = ['allow_redirects' => false];
+            if ($proxy !== null) {
+                $this->assertProxy($proxy);
+                $options['proxy'] = $proxy;
+            }
+
+            try {
+                $response = $this->send($url, $options, $timeout);
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                if ($proxy !== null) {
+                    $this->proxies->markBlocked($proxy, null, 'network');
+                }
+                if (! $explicitProxy && $configured) {
+                    $next = $this->proxies->next();
+                    if ($next !== null && ! in_array($next, $triedProxies, true)) {
+                        $proxy = $next;
+
+                        continue;
+                    }
+                }
+
+                throw $e;
+            }
+
+            $status = $response->status();
+            $body = $response->body();
+
+            if ($status === 200) {
+                if ($proxy !== null) {
+                    $this->proxies->markSuccess($proxy);
+                }
+                $this->keys->markUsed($currentKey);
+
+                return $this->result($response, 'ok');
+            }
+
+            if (AvitoResponse::isUnknownKey($status, $body)) {
+                if ($currentKey !== null && ! $keyRetried) {
+                    $this->keys->markRejected($currentKey, true);
+                    $fresh = $this->keys->nextKeyExcluding($currentKey);
+
+                    if ($fresh !== null) {
+                        $currentKey = $fresh->key;
+                        $version = $fresh->api_version;
+                        $keyRetried = true;
+
+                        continue;
+                    }
+                }
+
+                return $this->result($response, 'key');
+            }
+
+            if (AvitoResponse::isVersionExpired($status, $body)) {
+                if ($proxy !== null) {
+                    $this->proxies->markSuccess($proxy);
+                }
+
+                return $this->result($response, 'version');
+            }
+
+            if (AvitoResponse::isBlocked($status, $body, $response->header('x-firewall-show-captcha'))) {
+                if ($proxy !== null) {
+                    $this->proxies->markBlocked($proxy, $response->header('Retry-After'), $status === 429 ? '429' : '403');
+                }
+
+                if (! $explicitProxy && $configured) {
+                    $next = $this->proxies->next();
+                    if ($next !== null && ! in_array($next, $triedProxies, true)) {
+                        $proxy = $next;
+
+                        continue;
+                    }
+                }
+
+                return $this->result($response, $status === 429 ? 'rate_limited' : 'gateway');
+            }
+
+            if ($proxy !== null) {
+                $this->proxies->markSuccess($proxy);
+            }
+
+            return $this->result($response, 'http');
+        }
+    }
+
+    /**
+     * @return array{status: int, retry_after: ?string, result: ?array, items: array, failure_kind: string}
+     */
+    private function result(\Illuminate\Http\Client\Response $response, string $failureKind): array
+    {
         $data = $response->json();
         $result = is_array($data) && is_array($data['result'] ?? null) ? $data['result'] : null;
 
@@ -47,6 +142,7 @@ class AvitoApi
             'retry_after' => $response->header('Retry-After'),
             'result' => $result,
             'items' => is_array($result['items'] ?? null) ? $result['items'] : [],
+            'failure_kind' => $failureKind,
         ];
     }
 
@@ -82,6 +178,18 @@ class AvitoApi
                 }
             }
             $company = trim((string) ($seller['displayName'] ?? $seller['name'] ?? ''));
+            $userKey = trim((string) ($seller['userKey'] ?? ''));
+            if ($userKey === '' && is_string($seller['link'] ?? null)) {
+                $query = parse_url($seller['link'], PHP_URL_QUERY);
+                if (is_string($query)) {
+                    parse_str($query, $linkParams);
+                    $userKey = trim((string) ($linkParams['userKey'] ?? ''));
+                }
+            }
+            $userKey = mb_substr($userKey, 0, 64);
+            $companyUrl = $userKey !== ''
+                ? 'https://www.avito.ru/user/'.rawurlencode($userKey).'/profile'
+                : null;
             $address = trim((string) ($value['address'] ?? ''));
             $location = $address !== '' ? $address : trim((string) ($value['location'] ?? ''));
             $time = $value['time'] ?? null;
@@ -96,6 +204,9 @@ class AvitoApi
                 'title' => $title,
                 'description' => $description !== '' ? $description : null,
                 'company' => $company !== '' ? $company : null,
+                'company_avito_id' => $userKey !== '' ? $userKey : null,
+                'company_url' => $companyUrl,
+                'company_employer_type' => $employerType !== '' ? $employerType : null,
                 'location' => $location !== '' ? $location : null,
                 'source_published_at' => $published,
             ];
@@ -127,11 +238,6 @@ class AvitoApi
         return $this->proxies->all();
     }
 
-    private function proxy(): ?string
-    {
-        return $this->proxies->first();
-    }
-
     private function assertProxy(string $proxy): void
     {
         $this->proxies->assert($proxy);
@@ -139,24 +245,20 @@ class AvitoApi
 
     private function send(string $url, array $options, int $timeout): \Illuminate\Http\Client\Response
     {
+        $appVersion = (string) config('avito.mobile_api.app_version');
+
         return Http::accept('application/json')
             ->timeout($timeout)
             ->connectTimeout(min(10, $timeout))
-            ->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'])
+            ->withHeaders([
+                'User-Agent' => str_replace('{app_version}', $appVersion, 'Avito/{app_version} (Android 13; SM-G991B)'),
+                'Accept-Language' => 'ru-RU,ru;q=0.9',
+                'X-Mob-App' => 'avito',
+                'X-Platform-Type' => 'android',
+                'X-Mob-App-Ver' => $appVersion,
+                'X-App-Info' => $appVersion.' ('.config('avito.mobile_api.app_build', '4686').')',
+            ])
             ->withOptions($options)
             ->get($url);
-    }
-
-    private function isUnknownKey(\Illuminate\Http\Client\Response $response): bool
-    {
-        $body = $response->body();
-
-        if (str_contains($body, 'Неизвестный ключ')) {
-            return true;
-        }
-
-        $json = $response->json();
-
-        return is_array($json) && str_contains((string) ($json['error']['message'] ?? ''), 'Неизвестный ключ');
     }
 }

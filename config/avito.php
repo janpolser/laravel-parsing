@@ -16,6 +16,17 @@ return [
 
     // Публичный ключ мобильного API: добывается автоматически и ротируется.
     // Регламент и диагностика — docs/avito-client-key.md.
+    'collection' => [
+        'max_pages_per_slice' => (int) env('AVITO_MAX_PAGES_PER_SLICE', 30),
+    ],
+
+    'gateways' => [
+        'cooldown_403_seconds' => (int) env('AVITO_GATEWAY_COOLDOWN_403', 1800),
+        'cooldown_429_seconds' => (int) env('AVITO_GATEWAY_COOLDOWN_429', 3600),
+        'cooldown_network_seconds' => (int) env('AVITO_GATEWAY_COOLDOWN_NETWORK', 120),
+        'all_blocked_pause_seconds' => (int) env('AVITO_GATEWAY_ALL_BLOCKED_PAUSE', 300),
+    ],
+
     'mobile_api' => [
         'host' => env('AVITO_MOBILE_API_HOST', 'https://app.avito.ru'),
         'app_version' => env('AVITO_MOBILE_APP_VERSION', '2026.101.0'),
@@ -36,11 +47,12 @@ return [
         'max_scan_mb' => (int) env('AVITO_APK_MAX_SCAN_MB', 384),
         'max_candidates' => (int) env('AVITO_CLIENT_KEY_MAX_CANDIDATES', 300),
         'max_validation_attempts' => (int) env('AVITO_CLIENT_KEY_VALIDATION_ATTEMPTS', 40),
-        // Перепроверять ключ на старте каждой серии запросов (1 запрос).
-        'check_per_batch' => (bool) env('AVITO_KEY_CHECK_PER_BATCH', true),
+        // Проверка ключа отдельным запросом перед ручной серией. В очереди
+        // ключ проверяется только по факту ответа API (200/403/400).
+        'check_per_batch' => (bool) env('AVITO_KEY_CHECK_PER_BATCH', false),
         // Полный пере-поиск ключа на старте серии вместо перепроверки.
         'refresh_per_batch' => (bool) env('AVITO_KEY_REFRESH_PER_BATCH', false),
-        'keep_downloaded_apk' => (bool) env('AVITO_APK_KEEP_DOWNLOADED', false),
+        'keep_downloaded_apk' => (bool) env('AVITO_APK_KEEP_DOWNLOADED', true),
         'mobile_web_url' => env('AVITO_MOBILE_WEB_URL', 'https://m.avito.ru/'),
     ],
 ];

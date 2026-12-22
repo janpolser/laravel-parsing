@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Log;
  *  - 200 + {"status":"ok"}          — ключ рабочий;
  *  - 403 + "Неизвестный ключ"        — ключ неверный/отозван;
  *  - 400 + "обновите приложение"     — ключ верный, но версия API устарела;
- *  - 429 / HTML-страница фаербола    — ключ не проверить, нужен шлюз/пауза.
+ *  - 429 / HTML-страница фаербола    — ключ не проверить, нужен другой шлюз/пауза.
  */
 class ClientKeyValidator
 {
@@ -34,47 +34,75 @@ class ClientKeyValidator
     public function validate(string $key, int $apiVersion): array
     {
         $url = $this->baseUrl().'/api/'.max(1, $apiVersion).'/items';
+        $configured = $this->proxies->configured();
+        $attempts = $configured ? max(1, count($this->proxies->all())) : 1;
+        $tried = [];
+        $last = ['status' => self::BLOCKED, 'http' => 0, 'message' => 'Все шлюзы Avito временно недоступны'];
 
-        try {
-            $response = $this->http()->get($url, [
-                'key' => $key,
-                'query' => 'avito',
-                'limit' => 1,
-            ]);
-        } catch (\Throwable $e) {
-            Log::warning('Проверка ключа Авито сорвалась', ['version' => $apiVersion, 'error' => $e->getMessage()]);
+        for ($attempt = 0; $attempt < $attempts; $attempt++) {
+            $proxy = $configured ? $this->proxies->next() : null;
+            if ($configured && $proxy === null) {
+                return $last;
+            }
+            if ($proxy !== null && in_array($proxy, $tried, true)) {
+                return $last;
+            }
+            $tried[] = $proxy;
 
-            return ['status' => self::INCONCLUSIVE, 'http' => 0, 'message' => $e->getMessage()];
-        }
+            try {
+                $response = $this->http($proxy)->get($url, [
+                    'key' => $key,
+                    'query' => 'avito',
+                    'limit' => 1,
+                ]);
+            } catch (\Throwable $e) {
+                Log::warning('Проверка ключа Авито сорвалась', ['version' => $apiVersion, 'error' => $e->getMessage()]);
+                if ($proxy !== null) {
+                    $this->proxies->markBlocked($proxy, null, 'network');
+                }
+                $last = ['status' => self::INCONCLUSIVE, 'http' => 0, 'message' => $e->getMessage()];
+                continue;
+            }
 
-        $http = $response->status();
-        $body = $response->body();
-        $json = $response->json();
-        $jsonMessage = is_array($json) ? (string) ($json['error']['message'] ?? $json['message'] ?? '') : '';
-        $haystack = $body.' '.$jsonMessage;
-        $message = mb_substr(trim(strip_tags($jsonMessage !== '' ? $jsonMessage : $body)), 0, 200);
+            $http = $response->status();
+            $body = $response->body();
+            $json = $response->json();
+            $jsonMessage = is_array($json) ? (string) ($json['error']['message'] ?? $json['message'] ?? '') : '';
+            $message = mb_substr(trim(strip_tags($jsonMessage !== '' ? $jsonMessage : $body)), 0, 200);
 
-        if ($http === 429 || $http === 403 && str_contains($body, '<html')) {
-            return ['status' => self::BLOCKED, 'http' => $http, 'message' => $message];
-        }
+            if (AvitoResponse::isBlocked($http, $body, $response->header('x-firewall-show-captcha'))) {
+                if ($proxy !== null) {
+                    $this->proxies->markBlocked($proxy, $response->header('Retry-After'), $http === 429 ? '429' : '403');
+                }
+                $last = ['status' => self::BLOCKED, 'http' => $http, 'message' => $message];
 
-        if ($http === 403 && str_contains($haystack, 'Неизвестный ключ')) {
-            return ['status' => self::INVALID, 'http' => $http, 'message' => 'Неизвестный ключ'];
-        }
+                continue;
+            }
 
-        if ($http === 400 && str_contains($haystack, 'обновите приложение')) {
-            return ['status' => self::VERSION_EXPIRED, 'http' => $http, 'message' => 'Версия API устарела'];
-        }
+            if ($proxy !== null) {
+                $this->proxies->markSuccess($proxy);
+            }
 
-        if ($http === 200) {
-            if (is_array($json) && (($json['status'] ?? null) === 'ok' || isset($json['result']))) {
-                return ['status' => self::VALID, 'http' => $http, 'message' => 'ok'];
+            if (AvitoResponse::isUnknownKey($http, $body)) {
+                return ['status' => self::INVALID, 'http' => $http, 'message' => 'Неизвестный ключ'];
+            }
+
+            if (AvitoResponse::isVersionExpired($http, $body)) {
+                return ['status' => self::VERSION_EXPIRED, 'http' => $http, 'message' => 'Версия API устарела'];
+            }
+
+            if ($http === 200) {
+                if (is_array($json) && (($json['status'] ?? null) === 'ok' || isset($json['result']))) {
+                    return ['status' => self::VALID, 'http' => $http, 'message' => 'ok'];
+                }
+
+                return ['status' => self::INCONCLUSIVE, 'http' => $http, 'message' => $message];
             }
 
             return ['status' => self::INCONCLUSIVE, 'http' => $http, 'message' => $message];
         }
 
-        return ['status' => self::INCONCLUSIVE, 'http' => $http, 'message' => $message];
+        return $last;
     }
 
     /**
@@ -111,7 +139,7 @@ class ClientKeyValidator
         return rtrim((string) config('avito.mobile_api.host'), '/');
     }
 
-    private function http()
+    private function http(?string $proxy = null)
     {
         $appVersion = (string) config('avito.mobile_api.app_version');
 
@@ -126,7 +154,6 @@ class ClientKeyValidator
                 'X-App-Info' => $appVersion.' ('.config('avito.mobile_api.app_build', '4686').')',
             ]);
 
-        $proxy = $this->proxies->first();
         if ($proxy !== null) {
             $http = $http->withOptions(['proxy' => $proxy]);
         }

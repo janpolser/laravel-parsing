@@ -21,6 +21,15 @@ function createAvitoKeyIntegrationSchema(): void
     DB::purge('avito');
     $migration = require database_path('migrations/avito/2026_12_18_000000_create_avito_client_keys_table.php');
     $migration->up();
+    \Illuminate\Support\Facades\Schema::connection('avito')->create('jobs', function (\Illuminate\Database\Schema\Blueprint $table): void {
+        $table->id();
+        $table->string('queue')->index();
+        $table->longText('payload');
+        $table->unsignedTinyInteger('attempts');
+        $table->unsignedInteger('reserved_at')->nullable();
+        $table->unsignedInteger('available_at');
+        $table->unsignedInteger('created_at');
+    });
 }
 
 beforeEach(function (): void {
@@ -28,6 +37,7 @@ beforeEach(function (): void {
     putenv('AVITO_GATEWAY_URL=');
     putenv('AVITO_GATEWAY_URLS=');
     putenv('SCRAPER_PROXY_URLS=');
+    \App\Services\Avito\ProxyPool::reset();
     config([
         'avito.search_url' => null,
         'avito.api_key' => 'env-key-000000000000000000',
@@ -40,6 +50,10 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
+    putenv('AVITO_GATEWAY_URL=');
+    putenv('AVITO_GATEWAY_URLS=');
+    putenv('SCRAPER_PROXY_URLS=');
+    \App\Services\Avito\ProxyPool::reset();
     DB::purge('avito');
 });
 
@@ -86,4 +100,39 @@ it('при неизвестном ключе меняет его и повтор
         ->and(AvitoClientKey::query()->where('key', 'live-key-000000000000000000')->value('failures'))->toBe(0);
 
     Http::assertSentCount(2);
+});
+
+it('переключается на второй шлюз при 429 и не блокирует ключ', function (): void {
+    putenv('AVITO_GATEWAY_URLS=http://gw1:8080,http://gw2:8080');
+    \App\Services\Avito\ProxyPool::reset();
+
+    $calls = 0;
+    Http::fake(function () use (&$calls) {
+        $calls++;
+
+        if ($calls === 1) {
+            return Http::response(['error' => ['message' => 'Too many requests']], 429, ['Retry-After' => '60']);
+        }
+
+        return Http::response(['status' => 'ok', 'result' => ['items' => []]], 200);
+    });
+
+    $result = app(AvitoApi::class)->fetch(648760, 1);
+
+    expect($result['status'])->toBe(200)
+        ->and($result['failure_kind'])->toBe('ok');
+    Http::assertSentCount(2);
+    expect(app(\App\Services\Avito\ProxyPool::class)->cooldownRemaining('http://gw1:8080'))->toBeGreaterThan(0);
+});
+
+it('не уходит напрямую, если все шлюзы в cooldown', function (): void {
+    putenv('AVITO_GATEWAY_URLS=http://gw1:8080,http://gw2:8080');
+    \App\Services\Avito\ProxyPool::reset();
+    $proxies = app(\App\Services\Avito\ProxyPool::class);
+    $proxies->markBlocked('http://gw1:8080', null, '429');
+    $proxies->markBlocked('http://gw2:8080', null, '429');
+
+    expect(fn () => app(AvitoApi::class)->fetch(648760, 1))
+        ->toThrow(\App\Services\Avito\GatewayUnavailableException::class);
+    Http::assertNothingSent();
 });

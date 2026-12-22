@@ -9,11 +9,14 @@
 
 ## Когда запускается поиск
 
-По умолчанию перед серией запросов сборщик проверяет текущую пару один раз.
-В [CollectSample](../app/Console/Commands/Avito/CollectSample.php) и
-[ProbeSlices](../app/Console/Commands/Avito/ProbeSlices.php) это происходит
-при запуске команды, в [SyncSlice](../app/Jobs/Avito/SyncSlice.php) — только
-на первой странице среза. Остальные страницы пропускают эту проверку.
+По умолчанию отдельная проверка ключа перед серией запросов выключена
+(`AVITO_KEY_CHECK_PER_BATCH=false`). [SyncSlice](../app/Jobs/Avito/SyncSlice.php)
+берёт активный ключ через `current()` и не делает лишний проверочный запрос;
+успешный ответ `200` сам продлевает `last_ok_at`. Отдельная проверка
+выполняется только если ключа нет, при `403 «Неизвестный ключ»`,
+`400 «обновите приложение»` или ручном `--fresh-key` в
+[CollectSample](../app/Console/Commands/Avito/CollectSample.php) и
+[ProbeSlices](../app/Console/Commands/Avito/ProbeSlices.php).
 
 1. `current()` ищет пару в памяти экземпляра менеджера, затем в кэше Laravel
    и в таблице `avito_client_keys`. Из записей `active` он выбирает последнюю
@@ -40,9 +43,11 @@
 
 При полном поиске **менеджер собирает весь список до первой проверки**.
 Метод `collectCandidates()` объединяет значения из БД и окружения с теми,
-которые вернули источники. В режиме `auto` он опрашивает все три источника —
-конфигурацию приложения, мобильный сайт и архив APK. Поэтому менеджер может
-скачать APK, а затем выбрать прежний ключ из БД.
+которые вернули источники. В режиме `auto` используется только архив APK:
+remote config и мобильный сайт вызываются лишь явно через
+`--source=config|web`. Скачанный APK хранится в
+`storage/app/private/avito/apk` (`AVITO_APK_KEEP_DOWNLOADED=true`); свежий
+архив докачивается один раз, если локальный APK не дал рабочего ключа.
 
 | Источник | Что попадает в список | Приоритет проверки |
 |---|---|---|
@@ -188,7 +193,10 @@ php artisan avito:client-key refresh --async
 | `AVITO_CLIENT_KEY_TTL` | срок свежести записи (21 600 секунд) |
 | `AVITO_CLIENT_KEY_REJECT_AFTER` | отказов до `rejected` (3) |
 | `AVITO_CLIENT_KEY_VALIDATION_ATTEMPTS` | лимит кандидатов на проверку за проход (40) |
-| `AVITO_KEY_CHECK_PER_BATCH` | проверка перед серией запросов (по умолчанию включена) |
+| `AVITO_KEY_CHECK_PER_BATCH` | проверка перед ручной серией запросов (по умолчанию выключена) |
+| `AVITO_APK_KEEP_DOWNLOADED` | хранить скачанный APK между запусками (включено) |
+| `AVITO_GATEWAY_COOLDOWN_403`, `AVITO_GATEWAY_COOLDOWN_429`, `AVITO_GATEWAY_COOLDOWN_NETWORK` | cooldown шлюза в памяти процесса при блокировке IP |
+| `AVITO_MAX_PAGES_PER_SLICE` | предохранитель страниц на срез перед дроблением |
 | `AVITO_KEY_REFRESH_PER_BATCH` | полный поиск при подготовке серии (по умолчанию выключен) |
 
 ## Что подтверждают тесты

@@ -74,7 +74,9 @@ class ProbeSlices extends Command
             return self::FAILURE;
         }
 
-        if ($this->option('fresh-key') || config('avito.client_keys.check_per_batch', true)) {
+        if ($this->option('fresh-key')
+            || $keys->current() === null
+            || config('avito.client_keys.check_per_batch', false)) {
             $key = $keys->prepareForBatch((bool) $this->option('fresh-key') || (bool) config('avito.client_keys.refresh_per_batch', false));
             if ($key === null) {
                 $this->error('Не удалось получить ключ мобильного API Avito.');

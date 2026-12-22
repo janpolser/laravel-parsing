@@ -211,47 +211,52 @@ class ClientKeyManager
         $candidates = [];
         $origins = $this->collectCandidates($source, $apkPath, $candidates);
 
-        $tried = 0;
-        $blocked = 0;
-        $lastMessage = $candidates === [] ? 'Источники не дали кандидатов' : 'Ключ не найден';
+        $attempted = [];
+        $state = $this->validateCandidates(
+            $source,
+            $dryRun,
+            $maxAttempts,
+            $candidates,
+            $origins,
+            $attempted,
+            0,
+            0,
+            $candidates === [] ? 'Источники не дали кандидатов' : 'Ключ не найден',
+        );
 
-        foreach ($candidates as $key => $weight) {
-            if ($tried >= $maxAttempts) {
-                $lastMessage = 'Достигнут лимит проверок';
-                break;
-            }
-
-            $tried++;
-            $this->pace();
-
-            $version = $this->defaultVersion();
-            $result = $this->validator->validate($key, $version);
-
-            if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
-                $probe = $this->validator->probeVersion($key, $version + 1);
-
-                if ($probe['status'] === ClientKeyValidator::VALID && $probe['version'] !== null) {
-                    return $this->finish($key, (int) $probe['version'], $origins[$key] ?? $source, $dryRun, $tried, $candidates);
-                }
-
-                $result = ['status' => $probe['status']] + $result;
-            }
-
-            if ($result['status'] === ClientKeyValidator::VALID) {
-                return $this->finish($key, $version, $origins[$key] ?? $source, $dryRun, $tried, $candidates);
-            }
-
-            if ($result['status'] === ClientKeyValidator::BLOCKED) {
-                $blocked++;
-
-                if ($blocked >= 3) {
-                    $lastMessage = 'API отвечает 429/фаерволом, проверка остановлена. Нужен шлюз (AVITO_GATEWAY_URL).';
-                    break;
-                }
-            }
-
-            $lastMessage = $result['message'] !== '' ? $result['message'] : $lastMessage;
+        if ($state['result'] !== null) {
+            return $state['result'];
         }
+
+        // Локальный APK мог устареть: один раз скачиваем свежий и проверяем
+        // только новые кандидаты. Повторно 377 МБ не тянем.
+        if (($source === 'auto' || $source === self::SOURCE_APK) && $apkPath === null && ! $dryRun) {
+            $before = array_keys($candidates);
+            $this->collectFromApk(null, $candidates, $origins, true);
+            $freshCandidates = array_diff_key($candidates, array_flip($before));
+
+            if ($freshCandidates !== []) {
+                arsort($candidates);
+                $state = $this->validateCandidates(
+                    $source,
+                    $dryRun,
+                    $maxAttempts,
+                    $candidates,
+                    $origins,
+                    $attempted,
+                    $state['tried'],
+                    $state['blocked'],
+                    $state['last_message'],
+                );
+
+                if ($state['result'] !== null) {
+                    return $state['result'];
+                }
+            }
+        }
+
+        $tried = $state['tried'];
+        $lastMessage = $state['last_message'];
 
         Log::warning('Ключ мобильного API Avito не обновлён', [
             'source' => $source,
@@ -267,6 +272,83 @@ class ClientKeyManager
             'tried' => $tried,
             'message' => $lastMessage,
             'candidates' => $candidates,
+        ];
+    }
+
+    /**
+     * @param  array<string, int>  $candidates
+     * @param  array<string, string>  $origins
+     * @param  array<string, bool>  $attempted
+     * @return array{result: ?array, tried: int, blocked: int, last_message: string}
+     */
+    private function validateCandidates(
+        string $source,
+        bool $dryRun,
+        int $maxAttempts,
+        array $candidates,
+        array $origins,
+        array &$attempted,
+        int $tried,
+        int $blocked,
+        string $lastMessage,
+    ): array {
+        foreach ($candidates as $key => $weight) {
+            if (isset($attempted[$key])) {
+                continue;
+            }
+            if ($tried >= $maxAttempts) {
+                $lastMessage = 'Достигнут лимит проверок';
+                break;
+            }
+
+            $attempted[$key] = true;
+            $tried++;
+            $this->pace();
+
+            $version = $this->defaultVersion();
+            $result = $this->validator->validate($key, $version);
+
+            if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
+                $probe = $this->validator->probeVersion($key, $version + 1);
+
+                if ($probe['status'] === ClientKeyValidator::VALID && $probe['version'] !== null) {
+                    return [
+                        'result' => $this->finish($key, (int) $probe['version'], $origins[$key] ?? $source, $dryRun, $tried, $candidates),
+                        'tried' => $tried,
+                        'blocked' => $blocked,
+                        'last_message' => $lastMessage,
+                    ];
+                }
+
+                $result = ['status' => $probe['status']] + $result;
+            }
+
+            if ($result['status'] === ClientKeyValidator::VALID) {
+                return [
+                    'result' => $this->finish($key, $version, $origins[$key] ?? $source, $dryRun, $tried, $candidates),
+                    'tried' => $tried,
+                    'blocked' => $blocked,
+                    'last_message' => $lastMessage,
+                ];
+            }
+
+            if ($result['status'] === ClientKeyValidator::BLOCKED) {
+                $blocked++;
+
+                if ($blocked >= 3) {
+                    $lastMessage = 'API отвечает 429/фаерволом, проверка остановлена. Нужен шлюз (AVITO_GATEWAY_URL).';
+                    break;
+                }
+            }
+
+            $lastMessage = $result['message'] !== '' ? $result['message'] : $lastMessage;
+        }
+
+        return [
+            'result' => null,
+            'tried' => $tried,
+            'blocked' => $blocked,
+            'last_message' => $lastMessage,
         ];
     }
 
@@ -344,7 +426,7 @@ class ClientKeyManager
         return $this->store($key, $version, self::SOURCE_MANUAL, ['imported_at' => now()->toIso8601String()]);
     }
 
-    public function markRejected(string $key): bool
+    public function markRejected(string $key, bool $immediate = false): bool
     {
         if (! $this->hasKeyTable()) {
             Cache::forget(self::CACHE_KEY);
@@ -365,7 +447,7 @@ class ClientKeyManager
         $model->failures++;
         $model->checked_at = now();
 
-        if ($model->failures >= (int) config('avito.client_keys.reject_after_failures', 3)) {
+        if ($immediate || $model->failures >= (int) config('avito.client_keys.reject_after_failures', 3)) {
             $model->status = AvitoClientKey::STATUS_REJECTED;
         }
 
@@ -385,6 +467,34 @@ class ClientKeyManager
         ]);
 
         return $model->status === AvitoClientKey::STATUS_REJECTED;
+    }
+
+    /**
+     * Отмечает успешное использование ключа без отдельного проверочного запроса.
+     */
+    public function markUsed(?string $key): void
+    {
+        if ($key === null || trim($key) === '' || ! $this->hasKeyTable()) {
+            return;
+        }
+
+        $threshold = now()->subMinute();
+        $updated = AvitoClientKey::query()
+            ->where('key', $key)
+            ->where('status', AvitoClientKey::STATUS_ACTIVE)
+            ->where(function ($query) use ($threshold): void {
+                $query->whereNull('last_ok_at')->orWhere('last_ok_at', '<', $threshold);
+            })
+            ->update([
+                'checked_at' => now(),
+                'last_ok_at' => now(),
+                'failures' => 0,
+            ]);
+
+        if ($updated > 0) {
+            Cache::forget(self::CACHE_KEY);
+            $this->memo = null;
+        }
     }
 
     /**
@@ -416,8 +526,10 @@ class ClientKeyManager
             $this->addCandidate($candidates, $origins, $active->key, 100, self::SOURCE_DB);
         }
 
+        // Автоматически используем только извлечение из APK: remote config и
+        // мобильный сайт остаются только для ручных --source=config|web.
         $order = $source === 'auto'
-            ? [self::SOURCE_CONFIG, self::SOURCE_WEB, self::SOURCE_APK]
+            ? [self::SOURCE_APK]
             : [$source];
 
         foreach ($order as $step) {
@@ -453,9 +565,9 @@ class ClientKeyManager
      * @param  array<string, int>  $candidates
      * @param  array<string, string>  $origins
      */
-    private function collectFromApk(?string $apkPath, array &$candidates, array &$origins): void
+    private function collectFromApk(?string $apkPath, array &$candidates, array &$origins, bool $forceDownload = false): void
     {
-        $archive = $this->apkProvider->locate($apkPath);
+        $archive = $this->apkProvider->locate($apkPath, $forceDownload);
 
         if ($archive === null) {
             Log::warning('APK Avito не найден ни локально, ни на зеркале');

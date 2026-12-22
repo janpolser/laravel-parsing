@@ -17,18 +17,27 @@ class ApkProvider
     /**
      * @return array{path: string, temporary: bool}|null
      */
-    public function locate(?string $explicitPath = null): ?array
+    public function locate(?string $explicitPath = null, bool $forceDownload = false): ?array
     {
         if ($explicitPath !== null && is_readable($explicitPath)) {
             return ['path' => $explicitPath, 'temporary' => false];
         }
 
-        $local = $this->newestLocalArchive();
-        if ($local !== null) {
-            return ['path' => $local, 'temporary' => false];
+        if (! $forceDownload) {
+            $local = $this->newestLocalArchive();
+            if ($local !== null) {
+                return ['path' => $local, 'temporary' => false];
+            }
         }
 
-        return $this->download();
+        $downloaded = $this->download();
+        if ($downloaded !== null) {
+            return $downloaded;
+        }
+
+        $local = $this->newestLocalArchive();
+
+        return $local !== null ? ['path' => $local, 'temporary' => false] : null;
     }
 
     private function newestLocalArchive(): ?string
@@ -66,7 +75,13 @@ class ApkProvider
             return null;
         }
 
-        $directory = storage_path('framework/cache/avito');
+        $keep = (bool) config('avito.client_keys.keep_downloaded_apk', true);
+        $directory = $keep
+            ? (string) config('avito.client_keys.apk_dir', storage_path('app/private/avito/apk'))
+            : storage_path('framework/cache/avito');
+        if ($directory === '') {
+            $directory = storage_path('app/private/avito/apk');
+        }
         File::ensureDirectoryExists($directory);
 
         $target = $directory.'/avito-latest-'.now()->format('YmdHis').'-'.getmypid().'.apk';
@@ -107,7 +122,7 @@ class ApkProvider
 
         $this->prune($directory);
 
-        return ['path' => $target, 'temporary' => true];
+        return ['path' => $target, 'temporary' => ! $keep];
     }
 
     private function prune(string $directory): void
@@ -134,7 +149,7 @@ class ApkProvider
             'Accept' => 'application/vnd.android.package-archive,*/*',
         ]);
 
-        $proxy = config('avito.client_keys.apk_via_proxy', false) ? $this->proxies->first() : null;
+        $proxy = config('avito.client_keys.apk_via_proxy', false) ? $this->proxies->next() : null;
         if ($proxy !== null) {
             $http = $http->withOptions(['proxy' => $proxy]);
         }
