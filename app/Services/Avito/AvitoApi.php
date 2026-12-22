@@ -190,6 +190,7 @@ class AvitoApi
             $companyUrl = $userKey !== ''
                 ? 'https://www.avito.ru/user/'.rawurlencode($userKey).'/profile'
                 : null;
+            $reviewsCount = self::sellerReviewsCount($seller);
             $address = trim((string) ($value['address'] ?? ''));
             $location = $address !== '' ? $address : trim((string) ($value['location'] ?? ''));
             $time = $value['time'] ?? null;
@@ -207,12 +208,41 @@ class AvitoApi
                 'company_avito_id' => $userKey !== '' ? $userKey : null,
                 'company_url' => $companyUrl,
                 'company_employer_type' => $employerType !== '' ? $employerType : null,
+                'company_reviews_count' => $reviewsCount,
                 'location' => $location !== '' ? $location : null,
                 'source_published_at' => $published,
             ];
         }
 
         return $rows;
+    }
+
+    private static function sellerReviewsCount(array $seller): ?int
+    {
+        $rating = is_array($seller['rating'] ?? null) ? $seller['rating'] : null;
+        if ($rating === null) {
+            return null;
+        }
+
+        if (isset($rating['reviewCount']) && is_numeric($rating['reviewCount'])) {
+            return max(0, (int) $rating['reviewCount']);
+        }
+
+        foreach (['reviewCountText', 'text'] as $key) {
+            $value = $rating[$key] ?? null;
+            if (! is_string($value) || trim($value) === '') {
+                continue;
+            }
+            $compact = preg_replace('/\s+/u', '', $value) ?? $value;
+            if (preg_match('/\d+/', $compact, $matches) === 1) {
+                return (int) $matches[0];
+            }
+            if (mb_stripos($value, 'нет отзыв') !== false) {
+                return 0;
+            }
+        }
+
+        return null;
     }
 
     public static function counts(?array $result): array

@@ -29,6 +29,7 @@ function createAvitoTestSchema(): void
         '2026_12_15_000000_create_avito_queue_tables.php',
         '2026_12_18_000000_create_avito_client_keys_table.php',
         '2026_12_22_000000_create_avito_companies_table.php',
+        '2026_12_22_000001_add_reviews_count_and_last_seen_at_to_avito_companies_table.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
         $migration->up();
@@ -84,6 +85,7 @@ test('avito api maps item fields and skips banners', function () {
                 'employerType' => 'Прямой работодатель',
                 'userKey' => '305ea035649074350d6937394f5bca42',
                 'link' => 'ru.avito://1/user/profile?userKey=305ea035649074350d6937394f5bca42',
+                'rating' => ['scoreFloat' => 4.8, 'text' => '39 отзывов', 'reviewCountText' => '(39)'],
             ],
         ]],
         ['type' => 'item', 'value' => [
@@ -105,6 +107,7 @@ test('avito api maps item fields and skips banners', function () {
         'company_avito_id' => '305ea035649074350d6937394f5bca42',
         'company_url' => 'https://www.avito.ru/user/305ea035649074350d6937394f5bca42/profile',
         'company_employer_type' => 'Прямой работодатель',
+        'company_reviews_count' => 39,
         'location' => 'Москва',
         'source_published_at' => '2023-11-14 22:13:20',
     ]);
@@ -134,6 +137,7 @@ test('companies are stored once and linked to vacancies', function () {
         'company_avito_id' => $userId,
         'company_url' => 'https://www.avito.ru/user/'.$userId.'/profile',
         'company_employer_type' => 'Прямой работодатель',
+        'company_reviews_count' => 39,
     ];
 
     $storage->insertNew([
@@ -147,7 +151,9 @@ test('companies are stored once and linked to vacancies', function () {
         ->and($companyRow->avito_user_id)->toBe($userId)
         ->and($companyRow->name)->toBe('Самокат')
         ->and($companyRow->url)->toBe('https://www.avito.ru/user/'.$userId.'/profile')
-        ->and($companyRow->employer_type)->toBe('Прямой работодатель');
+        ->and($companyRow->employer_type)->toBe('Прямой работодатель')
+        ->and((int) $companyRow->reviews_count)->toBe(39)
+        ->and($companyRow->last_seen_at)->not->toBeNull();
     expect(DB::connection('avito')->table('vacancies')->where('source_id', '201')->value('company_id'))->toBe((int) $companyRow->id)
         ->and(DB::connection('avito')->table('vacancies')->where('source_id', '202')->value('company_id'))->toBe((int) $companyRow->id)
         ->and(DB::connection('avito')->table('vacancies')->where('source_id', '203')->value('company_id'))->toBeNull();
@@ -158,7 +164,22 @@ test('companies are stored once and linked to vacancies', function () {
 
     expect(DB::connection('avito')->table('avito_companies')->count())->toBe(1)
         ->and(DB::connection('avito')->table('avito_companies')->value('name'))->toBe('Самокат Партнёр')
+        ->and((int) DB::connection('avito')->table('avito_companies')->value('reviews_count'))->toBe(39)
         ->and(DB::connection('avito')->table('vacancies')->where('source_id', '204')->value('company_id'))->toBe((int) $companyRow->id);
+
+    $storage->insertNew([
+        [
+            'source_id' => '205',
+            'title' => 'Четвёртая',
+            'company' => 'Самокат Партнёр',
+            'company_avito_id' => $userId,
+            'company_url' => 'https://www.avito.ru/user/'.$userId.'/profile',
+            'company_employer_type' => 'Прямой работодатель',
+            'company_reviews_count' => null,
+        ],
+    ]);
+
+    expect((int) DB::connection('avito')->table('avito_companies')->value('reviews_count'))->toBe(39);
 });
 
 test('bootstrap slice inserts vacancies, updates counters and queues next page', function () {

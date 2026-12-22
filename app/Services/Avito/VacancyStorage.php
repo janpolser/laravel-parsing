@@ -75,12 +75,20 @@ class VacancyStorage
             if ($userId === '') {
                 continue;
             }
-            $companies[$userId] = [
+            $previous = $companies[$userId] ?? [];
+            $candidate = [
                 'avito_user_id' => $userId,
                 'name' => $vacancy['company'] ?? null,
                 'url' => $vacancy['company_url'] ?? null,
                 'employer_type' => $vacancy['company_employer_type'] ?? null,
+                'reviews_count' => $vacancy['company_reviews_count'] ?? null,
             ];
+            foreach ($candidate as $key => $value) {
+                if (($value === null || $value === '') && array_key_exists($key, $previous)) {
+                    $candidate[$key] = $previous[$key];
+                }
+            }
+            $companies[$userId] = $candidate;
         }
         if ($companies === []) {
             return $vacancies;

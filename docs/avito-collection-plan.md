@@ -62,7 +62,13 @@
 - `name` — название работодателя
 - `url` — ссылка на профиль `https://www.avito.ru/user/{userKey}/profile`
 - `employer_type` — тип из API `sellerInfo.employerType` (например, «Прямой работодатель»)
+- `reviews_count` — количество отзывов из `sellerInfo.rating` (nullable)
+- `last_seen_at` — когда компания последний раз встречалась в выдаче (индекс)
 - `created_at`, `updated_at`
+
+Логотип и рейтинг компании в таблицу не сохраняем. План дальнейшего
+наполнения профилей компаний — в
+[avito-company-profiles-plan.md](avito-company-profiles-plan.md).
 
 В `vacancies` добавлено поле `company_id` (nullable, индекс) — связь с
 `avito_companies.id`. Если у продавца нет `userKey` (например, «Частное лицо»),
