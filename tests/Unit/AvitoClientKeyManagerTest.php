@@ -26,6 +26,8 @@ beforeEach(function (): void {
 
     $migration = require database_path('migrations/avito/2026_12_18_000000_create_avito_client_keys_table.php');
     $migration->up();
+    $migration = require database_path('migrations/avito/2026_12_23_000000_add_proxy_to_avito_client_keys_table.php');
+    $migration->up();
 
     Schema::connection('avito')->create('jobs', function (Blueprint $table): void {
         $table->id();

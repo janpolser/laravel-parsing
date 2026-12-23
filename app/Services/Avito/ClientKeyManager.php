@@ -34,7 +34,8 @@ class ClientKeyManager
 
     private const REFRESH_GUARD_KEY = 'avito:client-key:refresh-dispatched';
 
-    private ?AvitoClientKey $memo = null;
+    /** @var array<string, AvitoClientKey> */
+    private array $memo = [];
 
     private ?bool $tableExists = null;
 
@@ -44,52 +45,78 @@ class ClientKeyManager
         private readonly ApkProvider $apkProvider,
         private readonly MobileWebProvider $webProvider,
         private readonly RemoteConfigProvider $remoteConfigProvider,
+        private readonly ProxyPool $proxies,
     ) {}
 
-    public function current(): ?AvitoClientKey
+    public function current(?string $proxy = null): ?AvitoClientKey
     {
-        if ($this->memo !== null && $this->memo->status === AvitoClientKey::STATUS_ACTIVE) {
-            return $this->memo;
+        if ($proxy === null) {
+            $proxies = $this->proxies->all();
+            if ($proxies !== []) {
+                foreach ($proxies as $candidate) {
+                    $key = $this->current($candidate);
+                    if ($key !== null) {
+                        return $key;
+                    }
+                }
+
+                return null;
+            }
         }
 
-        $cached = Cache::get(self::CACHE_KEY);
+        $scope = $this->resolveProxy($proxy);
+
+        if (isset($this->memo[$scope]) && $this->memo[$scope]->status === AvitoClientKey::STATUS_ACTIVE) {
+            return $this->memo[$scope];
+        }
+
+        $cached = Cache::get($this->cacheKey($scope));
 
         if (is_array($cached) && isset($cached['key'], $cached['api_version'])) {
-            $this->memo = (new AvitoClientKey)->forceFill($cached);
+            $this->memo[$scope] = (new AvitoClientKey)->forceFill($cached + ['proxy' => $scope]);
 
-            return $this->memo;
+            return $this->memo[$scope];
         }
 
         $active = $this->hasKeyTable()
             ? AvitoClientKey::query()
                 ->active()
+                ->where('proxy', $scope)
                 ->orderByDesc('last_ok_at')
                 ->first()
             : null;
 
+        $hasScopedRows = $this->hasKeyTable()
+            && AvitoClientKey::query()->where('proxy', $scope)->exists();
+
+        if ($active === null && $scope !== '' && ! $hasScopedRows) {
+            $active = $this->adoptLegacyKey($scope);
+        }
+
         if ($active !== null) {
-            $this->memo = $active;
+            $this->memo[$scope] = $active;
             $this->cache($active);
             $this->scheduleRefreshIfStale($active);
 
             return $active;
         }
 
-        $bootstrap = $this->bootstrapKey();
+        $bootstrap = ($scope === '' || ! $hasScopedRows) ? $this->bootstrapKey() : null;
 
         if ($bootstrap !== null) {
-            $this->memo = (new AvitoClientKey)->forceFill([
+            $this->memo[$scope] = (new AvitoClientKey)->forceFill([
                 'key' => $bootstrap,
+                'proxy' => $scope,
                 'api_version' => $this->defaultVersion(),
                 'source' => self::SOURCE_ENV,
                 'status' => AvitoClientKey::STATUS_ACTIVE,
                 'failures' => 0,
             ]);
 
-            return $this->memo;
+            return $this->memo[$scope];
         }
 
-        $this->dispatchRefresh();
+        $this->dispatchRefresh($scope === '' ? null : $scope);
 
         return null;
     }
@@ -103,9 +130,24 @@ class ClientKeyManager
      * из кэша, поэтому вызывать метод нужно на старте серии, а не на каждой
      * странице.
      */
-    public function prepareForBatch(bool $forceRefresh = false): ?AvitoClientKey
+    public function prepareForBatch(bool $forceRefresh = false, ?string $proxy = null): ?AvitoClientKey
     {
-        $lock = Cache::lock('avito:client-key:batch', 120);
+        if ($proxy === null) {
+            $proxies = $this->proxies->all();
+            if ($proxies !== []) {
+                $first = null;
+                foreach ($proxies as $candidate) {
+                    $key = $this->prepareForBatch($forceRefresh, $candidate);
+                    $first ??= $key;
+                }
+
+                return $first;
+            }
+        }
+
+        $scope = $this->resolveProxy($proxy);
+        $validationProxy = $scope === '' ? null : $scope;
+        $lock = Cache::lock('avito:client-key:batch:'.sha1($scope), 120);
 
         try {
             $lock->block(60);
@@ -115,21 +157,21 @@ class ClientKeyManager
 
         try {
             if ($forceRefresh) {
-                $this->refresh('auto', force: true);
+                $this->refresh('auto', force: true, proxy: $proxy);
 
-                return $this->current();
+                return $this->current($proxy);
             }
 
-            $current = $this->current();
+            $current = $this->current($proxy);
 
             if ($current === null) {
-                $this->refresh('auto');
+                $this->refresh('auto', proxy: $proxy);
 
-                return $this->current();
+                return $this->current($proxy);
             }
 
             $this->pace();
-            $result = $this->validator->validate($current->key, max(1, (int) $current->api_version));
+            $result = $this->validator->validate($current->key, max(1, (int) $current->api_version), $validationProxy);
 
             if ($result['status'] === ClientKeyValidator::VALID) {
                 return $current;
@@ -138,46 +180,49 @@ class ClientKeyManager
             if ($result['status'] === ClientKeyValidator::BLOCKED) {
                 Log::warning('Ключ не перепроверен: API Avito отвечает 429/фаерволом, использую текущий', [
                     'source' => $current->source,
+                    'proxy' => $scope,
                 ]);
 
                 return $current;
             }
 
-            $this->refresh('auto', force: true);
+            $this->refresh('auto', force: true, proxy: $proxy);
 
-            return $this->current();
+            return $this->current($proxy);
         } finally {
             optional($lock)->release();
         }
     }
 
-    public function currentKey(): ?string
+    public function currentKey(?string $proxy = null): ?string
     {
-        return $this->current()?->key;
+        return $this->current($proxy)?->key;
     }
 
-    public function currentVersion(): int
+    public function currentVersion(?string $proxy = null): int
     {
-        return max(1, (int) ($this->current()?->api_version ?? $this->defaultVersion()));
+        return max(1, (int) ($this->current($proxy)?->api_version ?? $this->defaultVersion()));
     }
 
     /**
      * Другой активный ключ — для однократного повтора после отказа.
      */
-    public function nextKeyExcluding(string $key): ?AvitoClientKey
+    public function nextKeyExcluding(string $key, ?string $proxy = null): ?AvitoClientKey
     {
         if (! $this->hasKeyTable()) {
             return null;
         }
 
+        $scope = $this->resolveProxy($proxy);
         $next = AvitoClientKey::query()
             ->active()
+            ->where('proxy', $scope)
             ->where('key', '!=', $key)
             ->orderByDesc('last_ok_at')
             ->first();
 
         if ($next !== null) {
-            $this->memo = $next;
+            $this->memo[$scope] = $next;
             $this->cache($next);
         }
 
@@ -193,23 +238,33 @@ class ClientKeyManager
         bool $dryRun = false,
         int $maxAttempts = 0,
         bool $force = false,
+        ?string $proxy = null,
     ): array {
         $maxAttempts = $maxAttempts > 0
             ? $maxAttempts
             : (int) config('avito.client_keys.max_validation_attempts', 40);
         $maxAttempts = max(1, $maxAttempts);
 
+        if ($proxy === null) {
+            $proxies = $this->proxies->all();
+            if ($proxies !== []) {
+                return $this->refreshAcrossProxies($source, $apkPath, $dryRun, $maxAttempts, $force, $proxies);
+            }
+        }
+
+        $scope = $this->resolveProxy($proxy);
+
         // Дешёвый путь: свежий ключ перепроверяем, не скачивая APK.
         $skipShortcut = $force || $dryRun || ($source === self::SOURCE_MANUAL && $apkPath !== null);
         if (! $skipShortcut) {
-            $shortcut = $this->tryCurrentKey();
+            $shortcut = $this->tryCurrentKey($proxy);
             if ($shortcut !== null) {
                 return $shortcut;
             }
         }
 
         $candidates = [];
-        $origins = $this->collectCandidates($source, $apkPath, $candidates);
+        $origins = $this->collectCandidates($source, $apkPath, $candidates, $proxy);
 
         $attempted = [];
         $state = $this->validateCandidates(
@@ -222,6 +277,7 @@ class ClientKeyManager
             0,
             0,
             $candidates === [] ? 'Источники не дали кандидатов' : 'Ключ не найден',
+            $proxy,
         );
 
         if ($state['result'] !== null) {
@@ -230,7 +286,7 @@ class ClientKeyManager
 
         // Локальный APK мог устареть: один раз скачиваем свежий и проверяем
         // только новые кандидаты. Повторно 377 МБ не тянем.
-        if (($source === 'auto' || $source === self::SOURCE_APK) && $apkPath === null && ! $dryRun) {
+        if (($source === 'auto' || $source === self::SOURCE_APK) && $apkPath === null && ! $dryRun && $this->shouldDownloadFreshApk()) {
             $before = array_keys($candidates);
             $this->collectFromApk(null, $candidates, $origins, true);
             $freshCandidates = array_diff_key($candidates, array_flip($before));
@@ -247,6 +303,7 @@ class ClientKeyManager
                     $state['tried'],
                     $state['blocked'],
                     $state['last_message'],
+                    $proxy,
                 );
 
                 if ($state['result'] !== null) {
@@ -260,6 +317,7 @@ class ClientKeyManager
 
         Log::warning('Ключ мобильного API Avito не обновлён', [
             'source' => $source,
+            'proxy' => $scope,
             'tried' => $tried,
             'message' => $lastMessage,
         ]);
@@ -291,6 +349,7 @@ class ClientKeyManager
         int $tried,
         int $blocked,
         string $lastMessage,
+        ?string $proxy = null,
     ): array {
         foreach ($candidates as $key => $weight) {
             if (isset($attempted[$key])) {
@@ -306,14 +365,14 @@ class ClientKeyManager
             $this->pace();
 
             $version = $this->defaultVersion();
-            $result = $this->validator->validate($key, $version);
+            $result = $this->validator->validate($key, $version, $proxy);
 
             if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
-                $probe = $this->validator->probeVersion($key, $version + 1);
+                $probe = $this->validator->probeVersion($key, $version + 1, $proxy);
 
                 if ($probe['status'] === ClientKeyValidator::VALID && $probe['version'] !== null) {
                     return [
-                        'result' => $this->finish($key, (int) $probe['version'], $origins[$key] ?? $source, $dryRun, $tried, $candidates),
+                        'result' => $this->finish($key, (int) $probe['version'], $origins[$key] ?? $source, $dryRun, $tried, $candidates, $proxy),
                         'tried' => $tried,
                         'blocked' => $blocked,
                         'last_message' => $lastMessage,
@@ -325,7 +384,7 @@ class ClientKeyManager
 
             if ($result['status'] === ClientKeyValidator::VALID) {
                 return [
-                    'result' => $this->finish($key, $version, $origins[$key] ?? $source, $dryRun, $tried, $candidates),
+                    'result' => $this->finish($key, $version, $origins[$key] ?? $source, $dryRun, $tried, $candidates, $proxy),
                     'tried' => $tried,
                     'blocked' => $blocked,
                     'last_message' => $lastMessage,
@@ -355,9 +414,9 @@ class ClientKeyManager
     /**
      * @return array{ok: bool, source: ?string, key: ?string, api_version: ?int, tried: int, message: string, candidates: array<string, int>}|null
      */
-    private function tryCurrentKey(): ?array
+    private function tryCurrentKey(?string $proxy = null): ?array
     {
-        $current = $this->current();
+        $current = $this->current($proxy);
 
         if ($current === null || $current->last_ok_at === null || $current->isStale($this->ttl())) {
             return null;
@@ -366,7 +425,7 @@ class ClientKeyManager
         $this->pace();
 
         $version = max(1, (int) $current->api_version);
-        $result = $this->validator->validate($current->key, $version);
+        $result = $this->validator->validate($current->key, $version, $proxy);
 
         if ($result['status'] === ClientKeyValidator::BLOCKED) {
             return [
@@ -381,10 +440,10 @@ class ClientKeyManager
         }
 
         if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
-            $probe = $this->validator->probeVersion($current->key, $version + 1);
+            $probe = $this->validator->probeVersion($current->key, $version + 1, $proxy);
 
             if ($probe['status'] === ClientKeyValidator::VALID && $probe['version'] !== null) {
-                return $this->finish($current->key, (int) $probe['version'], $current->source, false, 1, []);
+                return $this->finish($current->key, (int) $probe['version'], $current->source, false, 1, [], $proxy);
             }
 
             return null;
@@ -394,10 +453,10 @@ class ClientKeyManager
             return null;
         }
 
-        return $this->finish($current->key, $version, $current->source, false, 1, []);
+        return $this->finish($current->key, $version, $current->source, false, 1, [], $proxy);
     }
 
-    public function import(string $key): AvitoClientKey
+    public function import(string $key, ?string $proxy = null): AvitoClientKey
     {
         $key = trim($key);
 
@@ -406,10 +465,10 @@ class ClientKeyManager
         }
 
         $version = $this->defaultVersion();
-        $result = $this->validator->validate($key, $version);
+        $result = $this->validator->validate($key, $version, $proxy);
 
         if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
-            $probe = $this->validator->probeVersion($key, $version + 1);
+            $probe = $this->validator->probeVersion($key, $version + 1, $proxy);
 
             if ($probe['status'] !== ClientKeyValidator::VALID || $probe['version'] === null) {
                 throw new ClientKeyException('Ключ верный, но рабочую версию API подобрать не удалось: '.$probe['message']);
@@ -423,23 +482,29 @@ class ClientKeyManager
             throw new ClientKeyException('Ключ не прошёл проверку: '.$result['message']);
         }
 
-        return $this->store($key, $version, self::SOURCE_MANUAL, ['imported_at' => now()->toIso8601String()]);
+        return $this->store($key, $version, self::SOURCE_MANUAL, ['imported_at' => now()->toIso8601String()], $proxy);
     }
 
-    public function markRejected(string $key, bool $immediate = false): bool
+    public function markRejected(string $key, bool $immediate = false, ?string $proxy = null): bool
     {
+        $scope = $this->resolveProxy($proxy);
+        $cacheKey = $this->cacheKey($scope);
+
         if (! $this->hasKeyTable()) {
-            Cache::forget(self::CACHE_KEY);
-            $this->memo = null;
+            Cache::forget($cacheKey);
+            unset($this->memo[$scope]);
 
             return false;
         }
 
-        $model = AvitoClientKey::query()->where('key', $key)->first();
+        $model = AvitoClientKey::query()
+            ->where('proxy', $scope)
+            ->where('key', $key)
+            ->first();
 
         if ($model === null) {
-            Cache::forget(self::CACHE_KEY);
-            $this->memo = null;
+            Cache::forget($cacheKey);
+            unset($this->memo[$scope]);
 
             return false;
         }
@@ -453,14 +518,15 @@ class ClientKeyManager
 
         $model->save();
 
-        Cache::forget(self::CACHE_KEY);
-        $this->memo = null;
+        Cache::forget($cacheKey);
+        unset($this->memo[$scope]);
 
         if ($model->status === AvitoClientKey::STATUS_REJECTED) {
-            $this->dispatchRefresh();
+            $this->dispatchRefresh($scope === '' ? null : $scope);
         }
 
         Log::warning('Ключ мобильного API Avito отклонён API', [
+            'proxy' => $scope,
             'key' => $model->maskedKey(),
             'failures' => $model->failures,
             'status' => $model->status,
@@ -470,16 +536,100 @@ class ClientKeyManager
     }
 
     /**
+     * Помечает активный ключ прокси устаревшим (например, при смене IP шлюза).
+     */
+    public function markStaleForProxy(?string $proxy = null): int
+    {
+        $scope = $this->resolveProxy($proxy);
+        if ($scope === '' || ! $this->hasKeyTable()) {
+            return 0;
+        }
+
+        $updated = AvitoClientKey::query()
+            ->where('proxy', $scope)
+            ->where('status', AvitoClientKey::STATUS_ACTIVE)
+            ->update([
+                'status' => AvitoClientKey::STATUS_STALE,
+                'checked_at' => now(),
+            ]);
+
+        if ($updated > 0) {
+            Cache::forget($this->cacheKey($scope));
+            unset($this->memo[$scope]);
+            Log::warning('Ключ мобильного API Avito помечен stale для прокси', [
+                'proxy' => $scope,
+                'updated' => $updated,
+            ]);
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Перепроверяет ключи прокси после смены IP без скачивания APK.
+     */
+    public function recoverStaleForProxy(?string $proxy = null): ?AvitoClientKey
+    {
+        $scope = $this->resolveProxy($proxy);
+        if ($scope === '' || ! $this->hasKeyTable()) {
+            return null;
+        }
+
+        $candidates = AvitoClientKey::query()
+            ->where('proxy', $scope)
+            ->whereIn('status', [AvitoClientKey::STATUS_ACTIVE, AvitoClientKey::STATUS_STALE])
+            ->orderByDesc('last_ok_at')
+            ->get();
+
+        foreach ($candidates as $candidate) {
+            $this->pace();
+            $version = max(1, (int) $candidate->api_version);
+            $result = $this->validator->validate($candidate->key, $version, $scope);
+
+            if ($result['status'] === ClientKeyValidator::VERSION_EXPIRED) {
+                $probe = $this->validator->probeVersion($candidate->key, $version + 1, $scope);
+                if ($probe['status'] === ClientKeyValidator::VALID && $probe['version'] !== null) {
+                    return $this->store($candidate->key, (int) $probe['version'], $candidate->source, [], $scope);
+                }
+
+                continue;
+            }
+
+            if ($result['status'] === ClientKeyValidator::VALID) {
+                return $this->store($candidate->key, $version, $candidate->source, [], $scope);
+            }
+
+            if ($result['status'] === ClientKeyValidator::INVALID) {
+                $candidate->failures++;
+                $candidate->checked_at = now();
+                $candidate->status = AvitoClientKey::STATUS_REJECTED;
+                $candidate->save();
+                Cache::forget($this->cacheKey($scope));
+
+                continue;
+            }
+
+            if ($result['status'] === ClientKeyValidator::BLOCKED) {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Отмечает успешное использование ключа без отдельного проверочного запроса.
      */
-    public function markUsed(?string $key): void
+    public function markUsed(?string $key, ?string $proxy = null): void
     {
         if ($key === null || trim($key) === '' || ! $this->hasKeyTable()) {
             return;
         }
 
+        $scope = $this->resolveProxy($proxy);
         $threshold = now()->subMinute();
         $updated = AvitoClientKey::query()
+            ->where('proxy', $scope)
             ->where('key', $key)
             ->where('status', AvitoClientKey::STATUS_ACTIVE)
             ->where(function ($query) use ($threshold): void {
@@ -492,8 +642,8 @@ class ClientKeyManager
             ]);
 
         if ($updated > 0) {
-            Cache::forget(self::CACHE_KEY);
-            $this->memo = null;
+            Cache::forget($this->cacheKey($scope));
+            unset($this->memo[$scope]);
         }
     }
 
@@ -513,17 +663,26 @@ class ClientKeyManager
      * @param  array<string, int>  $candidates
      * @return array<string, string>
      */
-    private function collectCandidates(string $source, ?string $apkPath, array &$candidates): array
+    private function collectCandidates(string $source, ?string $apkPath, array &$candidates, ?string $proxy = null): array
     {
         $origins = [];
+        $scope = $this->resolveProxy($proxy);
 
         $bootstrap = $this->bootstrapKey();
         if ($bootstrap !== null) {
             $this->addCandidate($candidates, $origins, $bootstrap, 90, self::SOURCE_ENV);
         }
 
-        foreach ($this->hasKeyTable() ? AvitoClientKey::query()->active()->get() : [] as $active) {
-            $this->addCandidate($candidates, $origins, $active->key, 100, self::SOURCE_DB);
+        $candidateKeys = $this->hasKeyTable()
+            ? AvitoClientKey::query()
+                ->where('proxy', $scope)
+                ->whereIn('status', [AvitoClientKey::STATUS_ACTIVE, AvitoClientKey::STATUS_STALE])
+                ->orderByDesc('last_ok_at')
+                ->get()
+            : [];
+        foreach ($candidateKeys as $candidateKey) {
+            $weight = $candidateKey->status === AvitoClientKey::STATUS_ACTIVE ? 100 : 15;
+            $this->addCandidate($candidates, $origins, $candidateKey->key, $weight, self::SOURCE_DB);
         }
 
         // Автоматически используем только извлечение из APK: remote config и
@@ -556,6 +715,21 @@ class ClientKeyManager
             }
         }
 
+        // При наличии нескольких прокси сначала пробуем ключи, которые ещё
+        // не заняты другим прокси: так у каждого шлюза появляется свой ключ.
+        if ($this->hasKeyTable() && $scope !== '' && $candidates !== []) {
+            $usedByOthers = AvitoClientKey::query()
+                ->where('proxy', '!=', $scope)
+                ->whereIn('status', [AvitoClientKey::STATUS_ACTIVE, AvitoClientKey::STATUS_STALE])
+                ->pluck('key')
+                ->all();
+            foreach ($usedByOthers as $usedKey) {
+                if (isset($candidates[$usedKey])) {
+                    $candidates[$usedKey] = max(1, $candidates[$usedKey] - 5);
+                }
+            }
+        }
+
         arsort($candidates);
 
         return $origins;
@@ -567,6 +741,12 @@ class ClientKeyManager
      */
     private function collectFromApk(?string $apkPath, array &$candidates, array &$origins, bool $forceDownload = false): void
     {
+        if (! class_exists(\ZipArchive::class)) {
+            Log::error('Ошибка разбора APK Avito', ['error' => 'Class "ZipArchive" not found']);
+
+            return;
+        }
+
         $archive = $this->apkProvider->locate($apkPath, $forceDownload);
 
         if ($archive === null) {
@@ -624,10 +804,10 @@ class ClientKeyManager
      * @param  array<string, int>  $candidates
      * @return array{ok: bool, source: ?string, key: ?string, api_version: ?int, tried: int, message: string, candidates: array<string, int>}
      */
-    private function finish(string $key, int $version, string $source, bool $dryRun, int $tried, array $candidates): array
+    private function finish(string $key, int $version, string $source, bool $dryRun, int $tried, array $candidates, ?string $proxy = null): array
     {
         if (! $dryRun) {
-            $this->store($key, $version, $source);
+            $this->store($key, $version, $source, [], $proxy);
         }
 
         return [
@@ -644,11 +824,14 @@ class ClientKeyManager
     /**
      * @param  array<string, mixed>  $meta
      */
-    private function store(string $key, int $version, string $source, array $meta = []): AvitoClientKey
+    private function store(string $key, int $version, string $source, array $meta = [], ?string $proxy = null): AvitoClientKey
     {
+        $scope = $this->resolveProxy($proxy);
+
         if (! $this->hasKeyTable()) {
             $model = (new AvitoClientKey)->forceFill([
                 'key' => $key,
+                'proxy' => $scope,
                 'api_version' => $version,
                 'source' => $source,
                 'status' => AvitoClientKey::STATUS_ACTIVE,
@@ -656,15 +839,15 @@ class ClientKeyManager
                 'last_ok_at' => now(),
             ]);
 
-            $this->memo = $model;
+            $this->memo[$scope] = $model;
             $this->cache($model);
-            Log::warning('Таблица avito_client_keys не создана: ключ не сохранён в БД', ['source' => $source]);
+            Log::warning('Таблица avito_client_keys не создана: ключ не сохранён в БД', ['source' => $source, 'proxy' => $scope]);
 
             return $model;
         }
 
         $model = AvitoClientKey::query()->updateOrCreate(
-            ['key' => $key],
+            ['proxy' => $scope, 'key' => $key],
             [
                 'api_version' => $version,
                 'source' => $source,
@@ -677,16 +860,55 @@ class ClientKeyManager
         );
 
         AvitoClientKey::query()
+            ->where('proxy', $scope)
             ->whereKeyNot($model->getKey())
             ->whereIn('status', [AvitoClientKey::STATUS_ACTIVE, AvitoClientKey::STATUS_STALE])
             ->update(['status' => AvitoClientKey::STATUS_STALE]);
 
-        $this->memo = $model;
+        $this->memo[$scope] = $model;
         $this->cache($model);
 
         Log::info('Ключ мобильного API Avito обновлён', [
             'source' => $source,
+            'proxy' => $scope,
             'api_version' => $version,
+            'key' => $model->maskedKey(),
+        ]);
+
+        return $model;
+    }
+
+    private function adoptLegacyKey(string $scope): ?AvitoClientKey
+    {
+        if (! $this->hasKeyTable()) {
+            return null;
+        }
+
+        $legacy = AvitoClientKey::query()
+            ->active()
+            ->where('proxy', '')
+            ->orderByDesc('last_ok_at')
+            ->first();
+
+        if ($legacy === null) {
+            return null;
+        }
+
+        $model = AvitoClientKey::query()->updateOrCreate(
+            ['proxy' => $scope, 'key' => $legacy->key],
+            [
+                'api_version' => $legacy->api_version,
+                'source' => $legacy->source,
+                'status' => AvitoClientKey::STATUS_ACTIVE,
+                'failures' => 0,
+                'meta' => $legacy->meta,
+                'checked_at' => $legacy->checked_at ?? now(),
+                'last_ok_at' => $legacy->last_ok_at,
+            ],
+        );
+
+        Log::info('Ключ Avito закреплён за прокси', [
+            'proxy' => $scope,
             'key' => $model->maskedKey(),
         ]);
 
@@ -695,8 +917,11 @@ class ClientKeyManager
 
     private function cache(AvitoClientKey $model): void
     {
-        Cache::forever(self::CACHE_KEY, [
+        $scope = (string) ($model->proxy ?? '');
+
+        Cache::forever($this->cacheKey($scope), [
             'id' => $model->getKey(),
+            'proxy' => $scope,
             'key' => $model->key,
             'api_version' => $model->api_version,
             'source' => $model->source,
@@ -711,16 +936,83 @@ class ClientKeyManager
             return;
         }
 
-        $this->dispatchRefresh();
+        $proxy = (string) ($model->proxy ?? '');
+        $this->dispatchRefresh($proxy === '' ? null : $proxy);
     }
 
-    public function dispatchRefresh(): void
+    public function dispatchRefresh(?string $proxy = null): void
     {
-        if (! Cache::add(self::REFRESH_GUARD_KEY, 1, 300)) {
+        if (! (bool) config('avito.client_keys.auto_refresh', false)) {
             return;
         }
 
-        RefreshClientKey::dispatch()->onConnection('avito');
+        $scope = $proxy === null ? '' : trim($proxy);
+        $guardKey = $scope === ''
+            ? self::REFRESH_GUARD_KEY
+            : self::REFRESH_GUARD_KEY.':'.substr(hash('sha256', $scope), 0, 16);
+
+        if (! Cache::add($guardKey, 1, 300)) {
+            return;
+        }
+
+        RefreshClientKey::dispatch('auto', null, $proxy)->onConnection('avito');
+    }
+
+    private function refreshAcrossProxies(
+        string $source,
+        ?string $apkPath,
+        bool $dryRun,
+        int $maxAttempts,
+        bool $force,
+        array $proxies,
+    ): array {
+        $last = null;
+        $success = null;
+        foreach ($proxies as $proxy) {
+            $result = $this->refresh($source, $apkPath, $dryRun, $maxAttempts, $force, $proxy);
+            if (($result['ok'] ?? false) === true) {
+                $success ??= $result;
+            }
+            $last = $result;
+        }
+
+        return $success ?? $last ?? [
+            'ok' => false,
+            'source' => null,
+            'key' => null,
+            'api_version' => null,
+            'tried' => 0,
+            'message' => 'Ключ не найден',
+            'candidates' => [],
+        ];
+    }
+
+    private function resolveProxy(?string $proxy): string
+    {
+        return $proxy === null ? '' : trim($proxy);
+    }
+
+    private function shouldDownloadFreshApk(): bool
+    {
+        if (! class_exists(\ZipArchive::class)) {
+            return false;
+        }
+
+        $interval = max(0, (int) config('avito.client_keys.apk_download_interval', 21600));
+        if ($interval === 0) {
+            return true;
+        }
+
+        $newest = $this->apkProvider->newestLocalTimestamp();
+
+        return $newest === 0 || (time() - $newest) >= $interval;
+    }
+
+    private function cacheKey(string $scope): string
+    {
+        return $scope === ''
+            ? self::CACHE_KEY
+            : self::CACHE_KEY.':'.substr(hash('sha256', $scope), 0, 16);
     }
 
     private function bootstrapKey(): ?string

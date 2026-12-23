@@ -15,6 +15,7 @@ class ClientKey extends Command
         {--source=auto : config | web | apk | manual | auto}
         {--apk= : путь к APK/XAPK для --source=manual}
         {--key= : ключ для action=import}
+        {--proxy= : адрес шлюза/прокси для ключа (по умолчанию все шлюзы)}
         {--dry-run : только найти и проверить, без записи в БД}
         {--async : поставить обновление в очередь avito}';
 
@@ -42,9 +43,10 @@ class ClientKey extends Command
         }
 
         $this->table(
-            ['id', 'ключ', 'версия API', 'источник', 'статус', 'ошибок', 'проверен', 'успешен'],
+            ['id', 'прокси', 'ключ', 'версия API', 'источник', 'статус', 'ошибок', 'проверен', 'успешен'],
             $keys->map(static fn (AvitoClientKey $key): array => [
                 $key->id,
+                ($key->proxy ?? '') === '' ? 'direct' : $key->proxy,
                 $key->maskedKey(),
                 $key->api_version,
                 $key->source,
@@ -62,20 +64,22 @@ class ClientKey extends Command
     {
         $source = (string) $this->option('source');
         $apk = $this->option('apk') !== null ? (string) $this->option('apk') : null;
+        $proxyOption = $this->option('proxy');
+        $proxy = is_string($proxyOption) && trim($proxyOption) !== '' ? trim($proxyOption) : null;
 
         if ($apk !== null && $source === 'auto') {
             $source = ClientKeyManager::SOURCE_MANUAL;
         }
 
         if ($this->option('async') && ! $this->option('dry-run')) {
-            RefreshClientKey::dispatch($source, $apk);
-            $this->info("Обновление ключа поставлено в очередь avito (source={$source}).");
+            RefreshClientKey::dispatch($source, $apk, $proxy);
+            $this->info("Обновление ключа поставлено в очередь avito (source={$source}, proxy=".($proxy ?? 'all').').');
 
             return self::SUCCESS;
         }
 
-        $this->info("Ищу ключ (source={$source})…");
-        $result = $manager->refresh($source, $apk, (bool) $this->option('dry-run'));
+        $this->info("Ищу ключ (source={$source}, proxy=".($proxy ?? 'all').')…');
+        $result = $manager->refresh($source, $apk, (bool) $this->option('dry-run'), proxy: $proxy);
 
         if ($this->option('dry-run')) {
             $this->line('Кандидаты (кандидат — вес):');
@@ -106,9 +110,11 @@ class ClientKey extends Command
     private function import(ClientKeyManager $manager): int
     {
         $key = (string) ($this->option('key') ?: $this->secret('Ключ мобильного API Avito'));
+        $proxyOption = $this->option('proxy');
+        $proxy = is_string($proxyOption) && trim($proxyOption) !== '' ? trim($proxyOption) : null;
 
         try {
-            $model = $manager->import($key);
+            $model = $manager->import($key, $proxy);
         } catch (ClientKeyException $e) {
             $this->error($e->getMessage());
 

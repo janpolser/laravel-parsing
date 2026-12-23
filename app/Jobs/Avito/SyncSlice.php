@@ -21,6 +21,8 @@ class SyncSlice implements ShouldQueue
 
     public int $tries = 20;
 
+    public int $timeout = 600;
+
     public function __construct(
         public int $sliceId,
         public string $mode = 'bootstrap',
@@ -31,6 +33,18 @@ class SyncSlice implements ShouldQueue
 
     public function handle(RequestGuard $guard, AvitoApi $api, VacancyStorage $storage, ClientKeyManager $keys): void
     {
+        $remaining = $this->pausedRemaining();
+        if ($remaining > 0) {
+            if ($remaining > $this->maxInlinePauseWait()) {
+                $this->deferOrThrow($remaining, sprintf('Avito приостановлен до %s.', now('UTC')->addSeconds($remaining)->toIso8601String()));
+
+                return;
+            }
+
+            Log::info('Avito slice waits for pause', ['slice' => $this->sliceId, 'seconds' => $remaining]);
+            $this->sleepSeconds($remaining + 1);
+        }
+
         $db = DB::connection('avito');
         $slice = $db->table('avito_collection_slices')->where('id', $this->sliceId)->first();
         if ($slice === null) {
@@ -73,11 +87,29 @@ class SyncSlice implements ShouldQueue
             });
         } catch (GatewayUnavailableException $e) {
             $guard->recordStatus(503, null, 'gateway');
+            $remaining = $this->pausedRemaining();
+            if ($remaining > 0 && $remaining <= $this->maxInlinePauseWait()) {
+                $this->sleepSeconds($remaining + 1);
+                $this->handle($guard, $api, $storage, $keys);
+
+                return;
+            }
             $this->deferOrThrow($this->pauseDelay(), $e->getMessage());
 
             return;
         } catch (\Illuminate\Http\Client\ConnectionException $e) {
             $this->deferOrThrow(60, 'Не удалось подключиться к API Avito: '.$e->getMessage());
+
+            return;
+        } catch (\RuntimeException $e) {
+            $remaining = $this->pausedRemaining();
+            if ($remaining > 0 && $remaining <= $this->maxInlinePauseWait()) {
+                $this->sleepSeconds($remaining + 1);
+                $this->handle($guard, $api, $storage, $keys);
+
+                return;
+            }
+            $this->deferOrThrow($this->pauseDelay(), $e->getMessage());
 
             return;
         }
@@ -86,7 +118,10 @@ class SyncSlice implements ShouldQueue
         if ($status !== 200) {
             $kind = (string) ($response['failure_kind'] ?? 'http');
             if ($kind === 'key' || $kind === 'version') {
-                $keys->dispatchRefresh();
+                $failedProxy = isset($response['proxy']) && is_string($response['proxy']) && $response['proxy'] !== ''
+                    ? $response['proxy']
+                    : null;
+                $keys->dispatchRefresh($failedProxy);
             }
             $delay = in_array($kind, ['rate_limited', 'gateway', 'blocked', 'http'], true)
                 ? $this->pauseDelay()
@@ -183,6 +218,13 @@ class SyncSlice implements ShouldQueue
 
     private function pauseDelay(): int
     {
+        $remaining = $this->pausedRemaining();
+
+        return $remaining > 0 ? $remaining : 60;
+    }
+
+    private function pausedRemaining(): int
+    {
         try {
             $state = DB::connection('avito')->table('request_state')->where('id', 1)->first();
             if ($state?->paused_until) {
@@ -197,7 +239,20 @@ class SyncSlice implements ShouldQueue
         } catch (\Throwable) {
         }
 
-        return 60;
+        return 0;
+    }
+
+    private function maxInlinePauseWait(): int
+    {
+        return max(0, (int) config('avito.gateways.pause_max_inline_wait_seconds', 330));
+    }
+
+    private function sleepSeconds(int $seconds): void
+    {
+        $deadline = microtime(true) + max(1, $seconds);
+        while (($left = $deadline - microtime(true)) > 0) {
+            sleep(max(1, min(30, (int) ceil($left))));
+        }
     }
 
     private function deferOrThrow(int $seconds, string $message): void

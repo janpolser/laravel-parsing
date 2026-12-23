@@ -3,6 +3,7 @@
 namespace App\Services\Avito;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
 class AvitoApi
@@ -13,6 +14,7 @@ class AvitoApi
         private SearchUrl $searchUrl,
         private ClientKeyManager $keys,
         private ProxyPool $proxies,
+        private ProxyIpTracker $ipTracker,
     ) {}
 
     /**
@@ -20,8 +22,6 @@ class AvitoApi
      */
     public function fetch(int $locationId, int $page, int $categoryId = 111, ?string $query = null, ?string $proxy = null, int $timeout = 30): array
     {
-        $key = $this->keys->currentKey();
-        $version = $this->keys->currentVersion();
         $explicitProxy = $proxy !== null;
         $configured = $this->proxies->configured();
 
@@ -36,13 +36,21 @@ class AvitoApi
             }
         }
 
+        $filters = $this->categoryFilters($categoryId);
+        $apiCategoryId = $filters === null ? $categoryId : 111;
+
         $triedProxies = [];
         $keyRetried = false;
-        $currentKey = $key;
+        $keyModel = $this->proxyKey($proxy);
+        if ($keyModel === null) {
+            return $this->keyFailure($proxy);
+        }
+        $currentKey = $keyModel->key;
+        $version = max(1, (int) $keyModel->api_version);
 
         while (true) {
             $triedProxies[] = $proxy;
-            $url = $this->searchUrl->build($page, $locationId, $categoryId, $query, $currentKey, $version);
+            $url = $this->searchUrl->build($page, $locationId, $apiCategoryId, $query, $currentKey, $version, $filters);
             $options = ['allow_redirects' => false];
             if ($proxy !== null) {
                 $this->assertProxy($proxy);
@@ -59,12 +67,48 @@ class AvitoApi
                     $next = $this->proxies->next();
                     if ($next !== null && ! in_array($next, $triedProxies, true)) {
                         $proxy = $next;
+                        $keyModel = $this->proxyKey($proxy);
+                        if ($keyModel === null) {
+                            return $this->keyFailure($proxy);
+                        }
+                        $currentKey = $keyModel->key;
+                        $version = max(1, (int) $keyModel->api_version);
 
                         continue;
                     }
                 }
 
                 throw $e;
+            } catch (\Illuminate\Http\Client\RequestException $e) {
+                $failedResponse = $e->response;
+                $failedStatus = $failedResponse->status();
+                if ($proxy !== null) {
+                    $this->proxies->markBlocked(
+                        $proxy,
+                        $failedResponse->header('Retry-After'),
+                        $failedStatus === 429 ? '429' : ($failedStatus === 403 ? '403' : 'network')
+                    );
+                }
+                if (! $explicitProxy && $configured) {
+                    $next = $this->proxies->next();
+                    if ($next !== null && ! in_array($next, $triedProxies, true)) {
+                        $proxy = $next;
+                        $keyModel = $this->proxyKey($proxy);
+                        if ($keyModel === null) {
+                            return $this->keyFailure($proxy);
+                        }
+                        $currentKey = $keyModel->key;
+                        $version = max(1, (int) $keyModel->api_version);
+
+                        continue;
+                    }
+                }
+
+                return $this->result(
+                    $failedResponse,
+                    $failedStatus === 429 ? 'rate_limited' : ($failedStatus === 403 ? 'gateway' : 'http'),
+                    $proxy
+                );
             }
 
             $status = $response->status();
@@ -74,26 +118,41 @@ class AvitoApi
                 if ($proxy !== null) {
                     $this->proxies->markSuccess($proxy);
                 }
-                $this->keys->markUsed($currentKey);
+                $this->keys->markUsed($currentKey, $proxy);
 
-                return $this->result($response, 'ok');
+                return $this->result($response, 'ok', $proxy);
             }
 
             if (AvitoResponse::isUnknownKey($status, $body)) {
                 if ($currentKey !== null && ! $keyRetried) {
-                    $this->keys->markRejected($currentKey, true);
-                    $fresh = $this->keys->nextKeyExcluding($currentKey);
+                    $this->keys->markRejected($currentKey, true, $proxy);
+                    $fresh = $this->keys->nextKeyExcluding($currentKey, $proxy);
 
                     if ($fresh !== null) {
                         $currentKey = $fresh->key;
-                        $version = $fresh->api_version;
+                        $version = max(1, (int) $fresh->api_version);
                         $keyRetried = true;
 
                         continue;
                     }
+
+                    if (! $explicitProxy && $configured) {
+                        $next = $this->proxies->next();
+                        if ($next !== null && ! in_array($next, $triedProxies, true)) {
+                            $nextKey = $this->proxyKey($next);
+                            if ($nextKey !== null) {
+                                $proxy = $next;
+                                $currentKey = $nextKey->key;
+                                $version = max(1, (int) $nextKey->api_version);
+                                $keyRetried = true;
+
+                                continue;
+                            }
+                        }
+                    }
                 }
 
-                return $this->result($response, 'key');
+                return $this->result($response, 'key', $proxy);
             }
 
             if (AvitoResponse::isVersionExpired($status, $body)) {
@@ -101,7 +160,7 @@ class AvitoApi
                     $this->proxies->markSuccess($proxy);
                 }
 
-                return $this->result($response, 'version');
+                return $this->result($response, 'version', $proxy);
             }
 
             if (AvitoResponse::isBlocked($status, $body, $response->header('x-firewall-show-captcha'))) {
@@ -113,26 +172,80 @@ class AvitoApi
                     $next = $this->proxies->next();
                     if ($next !== null && ! in_array($next, $triedProxies, true)) {
                         $proxy = $next;
+                        $keyModel = $this->proxyKey($proxy);
+                        if ($keyModel === null) {
+                            return $this->keyFailure($proxy);
+                        }
+                        $currentKey = $keyModel->key;
+                        $version = max(1, (int) $keyModel->api_version);
 
                         continue;
                     }
                 }
 
-                return $this->result($response, $status === 429 ? 'rate_limited' : 'gateway');
+                return $this->result($response, $status === 429 ? 'rate_limited' : 'gateway', $proxy);
             }
 
             if ($proxy !== null) {
                 $this->proxies->markSuccess($proxy);
             }
 
-            return $this->result($response, 'http');
+            return $this->result($response, 'http', $proxy);
         }
     }
 
     /**
-     * @return array{status: int, retry_after: ?string, result: ?array, items: array, failure_kind: string}
+     * @return \App\Models\AvitoClientKey|null
      */
-    private function result(\Illuminate\Http\Client\Response $response, string $failureKind): array
+    private function proxyKey(?string $proxy): ?\App\Models\AvitoClientKey
+    {
+        if (! (bool) config('avito.client_keys.auto_refresh', false)) {
+            return $this->keys->current($proxy);
+        }
+
+        if ($proxy !== null && $this->ipTracker->sync($proxy)) {
+            $this->keys->markStaleForProxy($proxy);
+            $recovered = $this->keys->recoverStaleForProxy($proxy);
+            if ($recovered === null) {
+                $this->keys->dispatchRefresh($proxy);
+
+                return null;
+            }
+
+            return $recovered;
+        }
+
+        $current = $this->keys->current($proxy);
+        if ($current === null && $proxy !== null) {
+            $recovered = $this->keys->recoverStaleForProxy($proxy);
+            if ($recovered !== null) {
+                return $recovered;
+            }
+            $this->keys->dispatchRefresh($proxy);
+        }
+
+        return $current;
+    }
+
+    /**
+     * @return array{status: int, retry_after: ?string, result: ?array, items: array, failure_kind: string, proxy: ?string}
+     */
+    private function keyFailure(?string $proxy): array
+    {
+        return [
+            'status' => 0,
+            'retry_after' => null,
+            'result' => null,
+            'items' => [],
+            'failure_kind' => 'key',
+            'proxy' => $proxy,
+        ];
+    }
+
+    /**
+     * @return array{status: int, retry_after: ?string, result: ?array, items: array, failure_kind: string, proxy: ?string}
+     */
+    private function result(\Illuminate\Http\Client\Response $response, string $failureKind, ?string $proxy = null): array
     {
         $data = $response->json();
         $result = is_array($data) && is_array($data['result'] ?? null) ? $data['result'] : null;
@@ -143,6 +256,7 @@ class AvitoApi
             'result' => $result,
             'items' => is_array($result['items'] ?? null) ? $result['items'] : [],
             'failure_kind' => $failureKind,
+            'proxy' => $proxy,
         ];
     }
 
@@ -266,6 +380,29 @@ class AvitoApi
     public function proxies(): array
     {
         return $this->proxies->all();
+    }
+
+    private function categoryFilters(int $categoryId): ?array
+    {
+        if ($categoryId === 111) {
+            return null;
+        }
+        try {
+            $raw = DB::connection('avito')->table('avito_categories')
+                ->where('avito_category_id', $categoryId)
+                ->value('filter_params');
+        } catch (\Throwable) {
+            return null;
+        }
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : null;
+        }
+        if (! is_array($raw) || $raw === []) {
+            return null;
+        }
+
+        return $raw;
     }
 
     private function assertProxy(string $proxy): void

@@ -25,6 +25,15 @@ return [
         'cooldown_429_seconds' => (int) env('AVITO_GATEWAY_COOLDOWN_429', 3600),
         'cooldown_network_seconds' => (int) env('AVITO_GATEWAY_COOLDOWN_NETWORK', 120),
         'all_blocked_pause_seconds' => (int) env('AVITO_GATEWAY_ALL_BLOCKED_PAUSE', 300),
+        'rate_limit_pause_seconds' => (int) env('AVITO_RATE_LIMIT_PAUSE_SECONDS', 300),
+        'pause_max_inline_wait_seconds' => (int) env('AVITO_PAUSE_MAX_INLINE_WAIT', 330),
+    ],
+
+    'proxy_ip' => [
+        'enabled' => (bool) env('AVITO_PROXY_IP_CHECK_ENABLED', false),
+        'url' => env('AVITO_PROXY_IP_CHECK_URL', 'https://api.ipify.org,https://icanhazip.com'),
+        'timeout_seconds' => (int) env('AVITO_PROXY_IP_CHECK_TIMEOUT', 10),
+        'check_ttl_seconds' => (int) env('AVITO_PROXY_IP_CHECK_TTL', 0),
     ],
 
     'mobile_api' => [
@@ -37,6 +46,7 @@ return [
     ],
 
     'client_keys' => [
+        'auto_refresh' => (bool) env('AVITO_KEY_AUTO_REFRESH', false),
         'apk_url' => env('AVITO_APK_URL', 'https://d.apkpure.net/b/APK/com.avito.android?version=latest'),
         'apk_dir' => env('AVITO_APK_DIR', storage_path('app/private/avito/apk')),
         'apk_via_proxy' => (bool) env('AVITO_APK_VIA_PROXY', false),
@@ -45,6 +55,7 @@ return [
         'download_timeout' => (int) env('AVITO_APK_DOWNLOAD_TIMEOUT', 300),
         'max_download_mb' => (int) env('AVITO_APK_MAX_DOWNLOAD_MB', 500),
         'max_scan_mb' => (int) env('AVITO_APK_MAX_SCAN_MB', 384),
+        'apk_download_interval' => (int) env('AVITO_APK_DOWNLOAD_INTERVAL', 21600),
         'max_candidates' => (int) env('AVITO_CLIENT_KEY_MAX_CANDIDATES', 300),
         'max_validation_attempts' => (int) env('AVITO_CLIENT_KEY_VALIDATION_ATTEMPTS', 40),
         // Проверка ключа отдельным запросом перед ручной серией. В очереди

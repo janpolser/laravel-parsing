@@ -2,8 +2,8 @@ FROM php:8.3-cli
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        libpq-dev python3 python3-pip xvfb xauth \
-    && docker-php-ext-install pdo_pgsql \
+        libpq-dev libzip-dev python3 python3-pip xvfb xauth \
+    && docker-php-ext-install pdo_pgsql zip \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright

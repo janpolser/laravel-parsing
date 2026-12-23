@@ -40,6 +40,30 @@ class ApkProvider
         return $local !== null ? ['path' => $local, 'temporary' => false] : null;
     }
 
+    public function newestLocalTimestamp(): int
+    {
+        $directory = (string) config('avito.client_keys.apk_dir');
+
+        if (! is_dir($directory)) {
+            return 0;
+        }
+
+        $files = array_merge(
+            glob($directory.'/*.apk') ?: [],
+            glob($directory.'/*.apks') ?: [],
+            glob($directory.'/*.xapk') ?: [],
+        );
+
+        $newest = 0;
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                $newest = max($newest, (int) filemtime($file));
+            }
+        }
+
+        return $newest;
+    }
+
     private function newestLocalArchive(): ?string
     {
         $directory = (string) config('avito.client_keys.apk_dir');

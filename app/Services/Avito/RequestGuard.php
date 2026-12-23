@@ -131,7 +131,7 @@ class RequestGuard
             }
             $now = CarbonImmutable::now('UTC');
             if ($state->paused_until && CarbonImmutable::parse($state->paused_until)->greaterThan($now)) {
-                throw new \RuntimeException('Avito приостановлен после HTTP 429 до '.CarbonImmutable::parse($state->paused_until)->toIso8601String().'.');
+                throw new \RuntimeException('Avito приостановлен до '.CarbonImmutable::parse($state->paused_until)->toIso8601String().'.');
             }
             if ($state->next_allowed_at) {
                 $wait = CarbonImmutable::parse($state->next_allowed_at)->getPreciseTimestamp(6) - $now->getPreciseTimestamp(6);
@@ -191,7 +191,7 @@ class RequestGuard
 
         if ($status === 429) {
             $now = CarbonImmutable::now('UTC');
-            $until = $now->addDay();
+            $until = $now->addSeconds(max(60, (int) config('avito.gateways.rate_limit_pause_seconds', 300)));
             if (is_string($retryAfter) && ctype_digit($retryAfter)) {
                 $candidate = $now->addSeconds((int) $retryAfter);
                 if ($candidate->greaterThan($until)) {

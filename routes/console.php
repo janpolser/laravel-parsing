@@ -249,5 +249,6 @@ Schedule::command('avito:refresh')
 Schedule::command('avito:client-key refresh')
     ->dailyAt('04:10')
     ->timezone('Europe/Moscow')
+    ->when(fn () => (bool) config('avito.client_keys.auto_refresh', false))
     ->appendOutputTo('/proc/1/fd/1')
     ->withoutOverlapping(180);

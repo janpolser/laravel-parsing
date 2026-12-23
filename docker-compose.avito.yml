@@ -17,6 +17,7 @@ x-avito-env: &avito-env
   AVITO_CLIENT_KEY_REJECT_AFTER: ${AVITO_CLIENT_KEY_REJECT_AFTER:-3}
   AVITO_KEY_CHECK_PER_BATCH: ${AVITO_KEY_CHECK_PER_BATCH:-false}
   AVITO_KEY_REFRESH_PER_BATCH: ${AVITO_KEY_REFRESH_PER_BATCH:-false}
+  AVITO_KEY_AUTO_REFRESH: ${AVITO_KEY_AUTO_REFRESH:-false}
   AVITO_APK_URL: ${AVITO_APK_URL:-https://d.apkpure.net/b/APK/com.avito.android?version=latest}
   AVITO_APK_VIA_PROXY: ${AVITO_APK_VIA_PROXY:-false}
   AVITO_APK_KEEP_DOWNLOADED: ${AVITO_APK_KEEP_DOWNLOADED:-true}
@@ -26,6 +27,12 @@ x-avito-env: &avito-env
   AVITO_GATEWAY_COOLDOWN_429: ${AVITO_GATEWAY_COOLDOWN_429:-3600}
   AVITO_GATEWAY_COOLDOWN_NETWORK: ${AVITO_GATEWAY_COOLDOWN_NETWORK:-120}
   AVITO_GATEWAY_ALL_BLOCKED_PAUSE: ${AVITO_GATEWAY_ALL_BLOCKED_PAUSE:-300}
+  AVITO_RATE_LIMIT_PAUSE_SECONDS: ${AVITO_RATE_LIMIT_PAUSE_SECONDS:-300}
+  AVITO_PAUSE_MAX_INLINE_WAIT: ${AVITO_PAUSE_MAX_INLINE_WAIT:-330}
+  AVITO_PROXY_IP_CHECK_ENABLED: ${AVITO_PROXY_IP_CHECK_ENABLED:-false}
+  AVITO_PROXY_IP_CHECK_URL: ${AVITO_PROXY_IP_CHECK_URL:-https://api.ipify.org,https://icanhazip.com}
+  AVITO_PROXY_IP_CHECK_TIMEOUT: ${AVITO_PROXY_IP_CHECK_TIMEOUT:-10}
+  AVITO_PROXY_IP_CHECK_TTL: ${AVITO_PROXY_IP_CHECK_TTL:-0}
   AVITO_MAX_PAGES_PER_SLICE: ${AVITO_MAX_PAGES_PER_SLICE:-30}
   AVITO_MOBILE_APP_VERSION: ${AVITO_MOBILE_APP_VERSION:-2026.101.0}
   AVITO_MOBILE_APP_BUILD: ${AVITO_MOBILE_APP_BUILD:-4686}
@@ -55,7 +62,7 @@ services:
     init: true
     shm_size: 256mb
     working_dir: /var/www
-    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=180"]
+    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=600"]
     restart: unless-stopped
     volumes:
       - .:/var/www

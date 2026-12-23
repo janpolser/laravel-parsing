@@ -30,6 +30,8 @@ function createAvitoTestSchema(): void
         '2026_12_18_000000_create_avito_client_keys_table.php',
         '2026_12_22_000000_create_avito_companies_table.php',
         '2026_12_22_000001_add_reviews_count_and_last_seen_at_to_avito_companies_table.php',
+        '2026_12_23_000000_add_proxy_to_avito_client_keys_table.php',
+        '2026_12_23_010000_create_avito_proxy_ips_table.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
         $migration->up();
@@ -41,6 +43,7 @@ function createAvitoTestSchema(): void
         'avito.location_id' => 621540,
         'avito.page' => 1,
         'avito.mobile_api.validation_delay_ms' => 0,
+        'avito.proxy_ip.enabled' => false,
     ]);
     putenv('AVITO_GATEWAY_URL=');
     putenv('AVITO_GATEWAY_URLS=');

@@ -21,6 +21,7 @@ class AvitoClientKey extends Model
 
     protected $fillable = [
         'key',
+        'proxy',
         'api_version',
         'source',
         'status',
@@ -41,6 +42,11 @@ class AvitoClientKey extends Model
     public function scopeActive(Builder $query): Builder
     {
         return $query->where('status', self::STATUS_ACTIVE);
+    }
+
+    public function scopeForProxy(Builder $query, string $proxy): Builder
+    {
+        return $query->where('proxy', $proxy);
     }
 
     public function isStale(int $ttlSeconds): bool

@@ -31,16 +31,17 @@ class ClientKeyValidator
     /**
      * @return array{status: string, http: int, message: string}
      */
-    public function validate(string $key, int $apiVersion): array
+    public function validate(string $key, int $apiVersion, ?string $proxy = null): array
     {
         $url = $this->baseUrl().'/api/'.max(1, $apiVersion).'/items';
-        $configured = $this->proxies->configured();
-        $attempts = $configured ? max(1, count($this->proxies->all())) : 1;
+        $fixedProxy = $proxy !== null && trim($proxy) !== '' ? trim($proxy) : null;
+        $configured = $fixedProxy === null && $this->proxies->configured();
+        $attempts = $fixedProxy !== null ? 1 : ($configured ? max(1, count($this->proxies->all())) : 1);
         $tried = [];
         $last = ['status' => self::BLOCKED, 'http' => 0, 'message' => 'Все шлюзы Avito временно недоступны'];
 
         for ($attempt = 0; $attempt < $attempts; $attempt++) {
-            $proxy = $configured ? $this->proxies->next() : null;
+            $proxy = $fixedProxy ?? ($configured ? $this->proxies->next() : null);
             if ($configured && $proxy === null) {
                 return $last;
             }
@@ -108,7 +109,7 @@ class ClientKeyValidator
     /**
      * @return array{status: string, version: ?int, http: int, message: string}
      */
-    public function probeVersion(string $key, int $fromVersion): array
+    public function probeVersion(string $key, int $fromVersion, ?string $proxy = null): array
     {
         $maxVersion = min(
             (int) config('avito.mobile_api.max_api_version', 60),
@@ -116,7 +117,7 @@ class ClientKeyValidator
         );
 
         for ($version = max(1, $fromVersion); $version <= $maxVersion; $version++) {
-            $result = $this->validate($key, $version);
+            $result = $this->validate($key, $version, $proxy);
 
             if ($result['status'] === self::VALID) {
                 return ['status' => self::VALID, 'version' => $version] + $result;

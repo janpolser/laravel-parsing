@@ -66,7 +66,7 @@ class ImportCategories extends Command
                 'name' => $name,
                 'slug' => $slug,
                 'url_path' => $urlPath,
-                'filter_params' => null,
+                'filter_params' => $this->filterParams($category),
                 'level' => 1,
                 'is_active' => true,
                 'created_at' => $now,
@@ -91,6 +91,41 @@ class ImportCategories extends Command
         $this->info('Импортировано категорий: '.count($rows).'.');
 
         return self::SUCCESS;
+    }
+
+    /**
+     * @param  array<string, mixed>  $category
+     */
+    private function filterParams(array $category): ?string
+    {
+        $sources = [];
+        if (is_string($category['deeplink'] ?? null)) {
+            $sources[] = $category['deeplink'];
+        }
+        if (is_string($category['url'] ?? null)) {
+            $sources[] = 'https://www.avito.ru/'.ltrim($category['url'], '/');
+        }
+
+        foreach ($sources as $source) {
+            $query = parse_url($source, PHP_URL_QUERY);
+            if (! is_string($query) || $query === '') {
+                continue;
+            }
+            parse_str($query, $parsed);
+            $filters = [];
+            foreach (['params', 'f'] as $key) {
+                if (isset($parsed[$key]) && is_array($parsed[$key])) {
+                    $filters[$key] = $parsed[$key];
+                } elseif (isset($parsed[$key]) && is_string($parsed[$key]) && $parsed[$key] !== '') {
+                    $filters[$key] = $parsed[$key];
+                }
+            }
+            if ($filters !== []) {
+                return json_encode($filters, JSON_THROW_ON_ERROR);
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -6,7 +6,7 @@ use InvalidArgumentException;
 
 class SearchUrl
 {
-    public function build(?int $page = null, ?int $location = null, ?int $category = null, ?string $query = null, ?string $key = null, ?int $apiVersion = null): string
+    public function build(?int $page = null, ?int $location = null, ?int $category = null, ?string $query = null, ?string $key = null, ?int $apiVersion = null, ?array $filters = null): string
     {
         $legacy = (string) config('avito.search_url', '');
         if ($legacy !== '') {
@@ -47,6 +47,20 @@ class SearchUrl
         }
         if ($query !== null && trim($query) !== '') {
             $params['q'] = trim($query);
+        }
+        if ($filters !== null) {
+            foreach ($filters as $name => $value) {
+                if (! is_string($name) || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+                    continue;
+                }
+                if (in_array($name, ['key', 'page', 'locationId', 'categoryId', 'q'], true)) {
+                    continue;
+                }
+                if (! is_array($value) && ! is_string($value) && ! is_int($value) && ! is_float($value)) {
+                    continue;
+                }
+                $params[$name] = $value;
+            }
         }
         foreach (['page', 'locationId'] as $name) {
             if (filter_var($params[$name] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {

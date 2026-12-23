@@ -21,6 +21,10 @@ function createAvitoKeyIntegrationSchema(): void
     DB::purge('avito');
     $migration = require database_path('migrations/avito/2026_12_18_000000_create_avito_client_keys_table.php');
     $migration->up();
+    $migration = require database_path('migrations/avito/2026_12_23_000000_add_proxy_to_avito_client_keys_table.php');
+    $migration->up();
+    $migration = require database_path('migrations/avito/2026_12_23_010000_create_avito_proxy_ips_table.php');
+    $migration->up();
     \Illuminate\Support\Facades\Schema::connection('avito')->create('jobs', function (\Illuminate\Database\Schema\Blueprint $table): void {
         $table->id();
         $table->string('queue')->index();
@@ -46,6 +50,7 @@ beforeEach(function (): void {
         'avito.location_id' => 648760,
         'avito.page' => 1,
         'avito.mobile_api.validation_delay_ms' => 0,
+        'avito.proxy_ip.enabled' => false,
     ]);
 });
 
@@ -123,6 +128,38 @@ it('переключается на второй шлюз при 429 и не б�
         ->and($result['failure_kind'])->toBe('ok');
     Http::assertSentCount(2);
     expect(app(\App\Services\Avito\ProxyPool::class)->cooldownRemaining('http://gw1:8080'))->toBeGreaterThan(0);
+});
+
+it('хранит отдельный ключ и отдельные отказы для каждого прокси', function (): void {
+    putenv('AVITO_GATEWAY_URLS=http://gw1:8080,http://gw2:8080');
+    \App\Services\Avito\ProxyPool::reset();
+
+    AvitoClientKey::query()->create([
+        'proxy' => 'http://gw1:8080',
+        'key' => 'gw1-key-000000000000000000',
+        'api_version' => 11,
+        'source' => 'db',
+        'status' => AvitoClientKey::STATUS_ACTIVE,
+        'last_ok_at' => now(),
+    ]);
+    AvitoClientKey::query()->create([
+        'proxy' => 'http://gw2:8080',
+        'key' => 'gw2-key-000000000000000000',
+        'api_version' => 11,
+        'source' => 'db',
+        'status' => AvitoClientKey::STATUS_ACTIVE,
+        'last_ok_at' => now(),
+    ]);
+
+    $manager = app(\App\Services\Avito\ClientKeyManager::class);
+
+    expect($manager->currentKey('http://gw1:8080'))->toBe('gw1-key-000000000000000000')
+        ->and($manager->currentKey('http://gw2:8080'))->toBe('gw2-key-000000000000000000');
+
+    $manager->markRejected('gw1-key-000000000000000000', true, 'http://gw1:8080');
+
+    expect($manager->currentKey('http://gw1:8080'))->toBeNull()
+        ->and($manager->currentKey('http://gw2:8080'))->toBe('gw2-key-000000000000000000');
 });
 
 it('не уходит напрямую, если все шлюзы в cooldown', function (): void {
