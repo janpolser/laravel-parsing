@@ -54,6 +54,7 @@ function incidentCollectorSandbox(string $scenario = 'schema'): string
         $app->useStoragePath(dirname(__DIR__));
         $kernel = $app->make(Kernel::class);
         $kernel->bootstrap();
+        $kernel->rerouteSymfonyCommandEvents();
         config(['feed_request_pacing.enabled' => false, 'logging.default' => 'stderr']);
         Http::preventStrayRequests();
         $scenario = file_get_contents(__DIR__.'/scenario');

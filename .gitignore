@@ -30,3 +30,7 @@ yarn-error.log
 /.zed
 .DS_Store
 /.claude
+/opencode.json
+/.opencode/
+/agent-loop/secrets/
+/agent-loop/config/opencode.json

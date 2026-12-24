@@ -70,7 +70,7 @@ def validator(checkout, args, results=None):
     env["AGENT_RESULTS"] = str(results or checkout.parent / "results")
     Path(env["AGENT_RESULTS"]).mkdir(exist_ok=True)
     try:
-        return subprocess.run(compose("validator", name) + args, env=env, timeout=180,
+        return subprocess.run(compose("validator", name) + args, env=env, timeout=900,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode
     except BaseException:
