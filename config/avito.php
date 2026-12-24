@@ -18,6 +18,7 @@ return [
     // Регламент и диагностика — docs/avito-client-key.md.
     'collection' => [
         'max_pages_per_slice' => (int) env('AVITO_MAX_PAGES_PER_SLICE', 30),
+        'pages_per_job' => max(1, (int) env('AVITO_PAGES_PER_JOB', 5)),
     ],
 
     'gateways' => [

@@ -34,6 +34,7 @@ x-avito-env: &avito-env
   AVITO_PROXY_IP_CHECK_TIMEOUT: ${AVITO_PROXY_IP_CHECK_TIMEOUT:-10}
   AVITO_PROXY_IP_CHECK_TTL: ${AVITO_PROXY_IP_CHECK_TTL:-0}
   AVITO_MAX_PAGES_PER_SLICE: ${AVITO_MAX_PAGES_PER_SLICE:-30}
+  AVITO_PAGES_PER_JOB: ${AVITO_PAGES_PER_JOB:-5}
   AVITO_MOBILE_APP_VERSION: ${AVITO_MOBILE_APP_VERSION:-2026.101.0}
   AVITO_MOBILE_APP_BUILD: ${AVITO_MOBILE_APP_BUILD:-4686}
   QUEUE_CONNECTION: avito
@@ -62,11 +63,33 @@ services:
     init: true
     shm_size: 256mb
     working_dir: /var/www
-    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=600"]
+    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=900"]
     restart: unless-stopped
     volumes:
       - .:/var/www
-    environment: *avito-env
+    environment:
+      <<: *avito-env
+      AVITO_GATEWAY_URL: http://proxy_gateway_1:8080
+      AVITO_GATEWAY_URLS: http://proxy_gateway_1:8080
+      AVITO_GATEWAY_COOLDOWN_429: 300
+    depends_on:
+      avito-db:
+        condition: service_healthy
+
+  avito-worker-2:
+    build: ./docker/avito
+    init: true
+    shm_size: 256mb
+    working_dir: /var/www
+    command: ["php", "artisan", "queue:work", "avito", "--queue=avito", "--sleep=3", "--tries=1", "--timeout=900"]
+    restart: unless-stopped
+    volumes:
+      - .:/var/www
+    environment:
+      <<: *avito-env
+      AVITO_GATEWAY_URL: http://proxy_gateway_2:8080
+      AVITO_GATEWAY_URLS: http://proxy_gateway_2:8080
+      AVITO_GATEWAY_COOLDOWN_429: 300
     depends_on:
       avito-db:
         condition: service_healthy

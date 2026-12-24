@@ -8,9 +8,9 @@ services:
 
   avito-worker:
     networks: [default, gateways]
-    environment:
-      AVITO_GATEWAY_URL: ${AVITO_GATEWAY_URL:-http://proxy_gateway_1:8080}
-      AVITO_GATEWAY_URLS: ${AVITO_GATEWAY_URLS:-http://proxy_gateway_1:8080,http://proxy_gateway_2:8080}
+
+  avito-worker-2:
+    networks: [default, gateways]
 
 networks:
   gateways:

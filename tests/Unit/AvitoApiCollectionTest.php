@@ -32,6 +32,7 @@ function createAvitoTestSchema(): void
         '2026_12_22_000001_add_reviews_count_and_last_seen_at_to_avito_companies_table.php',
         '2026_12_23_000000_add_proxy_to_avito_client_keys_table.php',
         '2026_12_23_010000_create_avito_proxy_ips_table.php',
+        '2026_12_24_000000_create_avito_proxy_states_table.php',
     ] as $file) {
         $migration = require database_path('migrations/avito/'.$file);
         $migration->up();
@@ -64,7 +65,7 @@ function fakeGuard(): RequestGuard
 {
     return new class extends RequestGuard
     {
-        public function withPermit(callable $request): mixed
+        public function withPermit(callable $request, ?string $proxy = null): mixed
         {
             return $request(static function (): void {});
         }

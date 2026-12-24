@@ -25,6 +25,8 @@ function createAvitoKeyIntegrationSchema(): void
     $migration->up();
     $migration = require database_path('migrations/avito/2026_12_23_010000_create_avito_proxy_ips_table.php');
     $migration->up();
+    $migration = require database_path('migrations/avito/2026_12_24_000000_create_avito_proxy_states_table.php');
+    $migration->up();
     \Illuminate\Support\Facades\Schema::connection('avito')->create('jobs', function (\Illuminate\Database\Schema\Blueprint $table): void {
         $table->id();
         $table->string('queue')->index();

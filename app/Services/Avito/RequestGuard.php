@@ -110,19 +110,21 @@ class RequestGuard
 
                 return $response;
             }
-        });
+        }, $proxy);
     }
 
-    public function withPermit(callable $request): mixed
+    public function withPermit(callable $request, ?string $proxy = null): mixed
     {
         $db = DB::connection('avito');
-        $locked = $db->selectOne('SELECT pg_try_advisory_lock(?) AS locked', [self::LOCK_ID]);
+        $scope = $this->scope($proxy);
+        $lockKey = $this->lockKey($scope);
+        $locked = $db->selectOne('SELECT pg_try_advisory_lock(?) AS locked', [$lockKey]);
         if (! filter_var($locked->locked ?? false, FILTER_VALIDATE_BOOLEAN)) {
             throw new \RuntimeException('Другой запрос к Avito уже выполняется.');
         }
 
         try {
-            $state = $db->table('request_state')->where('id', 1)->first();
+            $state = $this->ensureState($db, $scope);
             if ($state === null) {
                 throw new \RuntimeException('Не настроено состояние ограничителя Avito.');
             }
@@ -144,31 +146,60 @@ class RequestGuard
             $max = max($min, (int) config('avito.request_delay_max_ms', 12000));
             $delay = random_int($min, $max);
             $reserve = fn () => CarbonImmutable::now('UTC')->addMilliseconds($delay)->format('Y-m-d H:i:s.uP');
-            $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
+            $this->updateState($db, $scope, ['next_allowed_at' => $reserve()]);
 
             try {
-                return $request($this->recordStatus(...));
+                return $request(function (int $status, ?string $retryAfter, string $kind = 'http') use ($scope): void {
+                    $this->recordStatus($status, $retryAfter, $kind, $scope === '' ? null : $scope);
+                });
             } finally {
-                $db->table('request_state')->where('id', 1)->update(['next_allowed_at' => $reserve()]);
+                $this->updateState($db, $scope, ['next_allowed_at' => $reserve()]);
             }
         } finally {
-            $db->selectOne('SELECT pg_advisory_unlock(?)', [self::LOCK_ID]);
+            $db->selectOne('SELECT pg_advisory_unlock(?) AS unlocked', [$lockKey]);
         }
     }
 
-    public function recordStatus(int $status, ?string $retryAfter, string $kind = 'http'): void
+    public function pauseRemaining(?string $proxy = null): int
+    {
+        try {
+            $state = $this->readState(DB::connection('avito'), $this->scope($proxy));
+            if ($state?->paused_until) {
+                $seconds = (int) ceil(CarbonImmutable::now('UTC')->diffInSeconds(
+                    CarbonImmutable::parse($state->paused_until),
+                    false
+                ));
+                if ($seconds > 0) {
+                    return $seconds;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        return 0;
+    }
+
+    public function pauseDelay(?string $proxy = null): int
+    {
+        $remaining = $this->pauseRemaining($proxy);
+
+        return $remaining > 0 ? $remaining : 60;
+    }
+
+    public function recordStatus(int $status, ?string $retryAfter, string $kind = 'http', ?string $proxy = null): void
     {
         if ($kind === 'key' || $kind === 'version' || $kind === 'ok') {
             return;
         }
 
         $db = DB::connection('avito');
+        $scope = $this->scope($proxy);
 
         if ($kind === 'gateway') {
             $until = CarbonImmutable::now('UTC')->addSeconds(
                 max(30, (int) config('avito.gateways.all_blocked_pause_seconds', 300))
             );
-            $this->extendPause($db, $until);
+            $this->extendPause($db, $scope, $until);
 
             return;
         }
@@ -179,12 +210,12 @@ class RequestGuard
                 $until = CarbonImmutable::now('UTC')->addSeconds(
                     max(60, (int) config('avito.gateways.cooldown_403_seconds', 1800))
                 );
-                $this->extendPause($db, $until);
+                $this->extendPause($db, $scope, $until);
 
                 return;
             }
 
-            $db->table('request_state')->where('id', 1)->update(['blocked' => true]);
+            $this->updateState($db, $scope, ['blocked' => true]);
 
             return;
         }
@@ -206,24 +237,72 @@ class RequestGuard
                 } catch (\Exception) {
                 }
             }
-            DB::connection('avito')->update(
-                'UPDATE request_state SET paused_until = GREATEST(paused_until, ?) WHERE id = 1',
-                [$until->format('Y-m-d H:i:s.uP')]
-            );
+            $this->extendPause($db, $scope, $until);
         }
     }
 
-    private function extendPause(\Illuminate\Database\Connection $db, CarbonImmutable $until): void
+    private function extendPause(\Illuminate\Database\Connection $db, string $scope, CarbonImmutable $until): void
     {
-        $state = $db->table('request_state')->where('id', 1)->first();
+        $state = $this->ensureState($db, $scope);
         $current = $state?->paused_until ? CarbonImmutable::parse($state->paused_until) : null;
         if ($current !== null && $current->greaterThanOrEqualTo($until)) {
             return;
         }
 
-        $db->table('request_state')->where('id', 1)->update([
+        $this->updateState($db, $scope, [
             'paused_until' => $until->format('Y-m-d H:i:s.uP'),
         ]);
+    }
+
+    private function scope(?string $proxy): string
+    {
+        return $proxy === null ? '' : trim($proxy);
+    }
+
+    private function lockKey(string $scope): int
+    {
+        return $scope === ''
+            ? self::LOCK_ID
+            : self::LOCK_ID + (crc32($scope) % 1000000);
+    }
+
+    private function readState(\Illuminate\Database\Connection $db, string $scope): ?object
+    {
+        if ($scope === '') {
+            return $db->table('request_state')->where('id', 1)->first();
+        }
+
+        return $db->table('avito_proxy_states')->where('proxy', $scope)->first();
+    }
+
+    private function ensureState(\Illuminate\Database\Connection $db, string $scope): ?object
+    {
+        $state = $this->readState($db, $scope);
+        if ($state !== null || $scope === '') {
+            return $state;
+        }
+
+        $db->table('avito_proxy_states')->insertOrIgnore([
+            'proxy' => $scope,
+            'blocked' => false,
+        ]);
+
+        return $this->readState($db, $scope);
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     */
+    private function updateState(\Illuminate\Database\Connection $db, string $scope, array $values): void
+    {
+        if ($scope === '') {
+            $db->table('request_state')->where('id', 1)->update($values);
+
+            return;
+        }
+
+        $this->ensureState($db, $scope);
+        $db->table('avito_proxy_states')->where('proxy', $scope)->update($values);
     }
 
     /**
